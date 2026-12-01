@@ -269,6 +269,20 @@ footer a { color: var(--muted); text-decoration: none; }
 
 footer a:hover { color: var(--accent); }
 
+/* ------------------------------------------------------------- wide screens */
+
+/* publications and software side by side once both columns fit */
+@media (min-width: 1180px) {
+  .wrap { max-width: 1440px; }
+
+  main {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 64px;
+    align-items: start;
+  }
+}
+
 /* ------------------------------------------------------------------ mobile */
 
 @media (max-width: 650px) {
