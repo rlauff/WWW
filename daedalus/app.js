@@ -89,39 +89,15 @@
       },
     };
     let instance;
-    if (WebAssembly.instantiateStreaming) {
-      const answer = await WebAssembly.instantiateStreaming(fetch(WASM_URL), imports);
-      instance = answer.instance;
-    } else {
-      const raw = await fetch(WASM_URL).then(r => r.arrayBuffer());
-      const answer = await WebAssembly.instantiate(raw, imports);
-      instance = answer.instance;
-    }
+    const response = await fetch(WASM_URL);
+    if (!response.ok) throw new Error("Could not load daedalus.wasm (HTTP " + response.status + ")");
+    // arrayBuffer also works on static hosts with an incorrect wasm MIME type.
+    instance = (await WebAssembly.instantiate(await response.arrayBuffer(), imports)).instance;
     exports = instance.exports;
     memory = exports.memory;
 
-    // The native build runs the background analysis on its own thread. Here the
-    // page owns the only thread there is, so it lends it back a slice at a time
-    // -- the same bounded pass, driven from a timer instead of a loop.
-    let slicing = false;
-    setInterval(() => {
-      if (slicing) return;
-      try {
-        // 0 = nothing to do, 1 = a slice was run, 2 = the network's turn, which
-        // this process cannot do because the network is not in it.
-        const answer = exports.daed_analyse_slice();
-        if (answer !== 2) return;
-      } catch (error) {
-        console.error(trapped(error).message);
-        return;
-      }
-      // Analysis with the network is the same driven loop a move uses, run for
-      // one slice at a time. The tree is kept between them, so it deepens pass
-      // after pass exactly as the native analysis does.
-      slicing = true;
-      driveSlice().catch(error => console.error(error.message))
-                  .finally(() => { slicing = false; });
-    }, 60);
+    // The worker owns scheduling. The standalone verification page never
+    // starts a background loop that could race its manual search steps.
 
     // The driven search, for when a network is doing the evaluating. Each of
     // these is one step of the loop in `searchMove` below.
@@ -160,7 +136,75 @@
     // wants to look at a puzzle should not pay for it. Once fetched it is kept
     // in IndexedDB, so the second visit is a disk read rather than a download.
 
-    const WEIGHTS_URL = "weights/champ.daed";
+    // Three networks, and EVERY path is written out in full right here. The web
+    // host cannot list a directory, so nothing may be discovered at runtime:
+    // if a file is not named literally in this table the page cannot reach it.
+    const NETS = [
+      {
+        id: "small",
+        path: "weights/small.daed",
+        name: "Small",
+        blurb: "runs on a CPU, phone included",
+        needsGpu: false,
+      },
+      {
+        id: "medium",
+        path: "weights/medium.daed",
+        name: "Medium",
+        blurb: "for a weak GPU",
+        needsGpu: true,
+      },
+      {
+        id: "full",
+        path: "weights/champ.daed",
+        name: "Full",
+        blurb: "full strength, wants a real GPU",
+        needsGpu: true,
+      },
+    ];
+    const NET_BY_ID = Object.create(null);
+    for (const entry of NETS) NET_BY_ID[entry.id] = entry;
+    const CHOICE_KEY = "daedalus.net";
+
+    // Asked BEFORE anything is fetched, which is the whole point. The old code
+    // learned there was no card by catching GpuNet.create() -- after paying for
+    // a 142 MB download it could then only run at seconds a move. Probing first
+    // means a visitor with no GPU fetches the small net instead, which is ~5 MB
+    // and actually playable. Cached because requestAdapter is not free and both
+    // the picker and the loader want the answer.
+    let gpuProbe = null;
+    function gpuUsable() {
+      if (gpuProbe) return gpuProbe;
+      gpuProbe = (async () => {
+        try {
+          if (!navigator.gpu) return false;
+          const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+          return !!adapter;
+        } catch (error) {
+          return false;
+        }
+      })();
+      return gpuProbe;
+    }
+
+    function storedChoice() {
+      try {
+        const saved = localStorage.getItem(CHOICE_KEY);
+        return saved && NET_BY_ID[saved] ? saved : "";
+      } catch (error) {
+        return "";                  // private window, or site data blocked
+      }
+    }
+
+    /// Which network to load: the visitor's own pick if they made one, else the
+    /// biggest one the hardware can actually run.
+    async function chooseNet() {
+      const saved = storedChoice();
+      if (saved) return NET_BY_ID[saved];
+      return NET_BY_ID[(await gpuUsable()) ? "full" : "small"];
+    }
+
+    let chosen = null;              // the entry the current `net` was built from
     const DB_NAME = "daedalus", STORE = "weights";
     let net = null;                 // the evaluator, once it is up
     let netLoading = null;          // the promise, so two callers share one load
@@ -197,12 +241,13 @@
       } catch (e) { /* the next visit downloads again, which is not fatal */ }
     }
 
-    async function weightBytes(onProgress) {
-      const stored = await cached(WEIGHTS_URL);
-      if (stored) { netNote = "from this browser's cache"; return stored; }
-      const answer = await fetch(WEIGHTS_URL);
+    async function weightBytes(entry, onProgress) {
+      const url = entry.path;
+      const stored = await cached(url);
+      if (stored) { netNote = entry.name + " · from this browser's cache"; return stored; }
+      const answer = await fetch(url, { signal: AbortSignal.timeout(60000) });
       if (!answer.ok) {
-        throw new Error("no network at " + WEIGHTS_URL + " (HTTP " + answer.status + ")");
+        throw new Error("no network at " + url + " (HTTP " + answer.status + ")");
       }
       // Streamed so the page can say how far along it is; a silent ninety
       // megabyte wait looks like a hang.
@@ -226,8 +271,8 @@
         for (const chunk of chunks) { joined.set(chunk, at); at += chunk.length; }
         bytes = joined.buffer;
       }
-      netNote = "downloaded";
-      await keep(WEIGHTS_URL, bytes);
+      netNote = entry.name + " · downloaded";
+      keep(url, bytes);
       return bytes;
     }
 
@@ -236,13 +281,14 @@
       if (netLoading) return netLoading;
       netLoading = (async () => {
         const N = window.DAEDALUS_NET;
-        if (!N) throw new Error("net.js is not on the page");
-        const parsed = N.parseDaed(await weightBytes(onProgress));
+        if (!N) throw new Error("net-v3.js is not on the page");
+        const entry = await chooseNet();
+        chosen = entry;
+        progress("loading", "Loading " + entry.name.toLowerCase() + " network…");
+        const parsed = N.parseDaed(await weightBytes(entry, onProgress));
+        progress("loading", "Preparing network…");
         try {
-          // Sized from the presets (see DAEDALUS_MAX_BATCH in index.html), not
-          // a constant here that drifts away from them. The batch-dependent
-          // buffers are a few hundred KB, so the ceiling is free.
-          net = await N.GpuNet.create(parsed, window.DAEDALUS_MAX_BATCH || 32);
+          net = await N.GpuNet.create(parsed, 16);
         } catch (error) {
           // No card, or the browser will not hand one over. The reference is
           // CORRECT but about six seconds a position, which at any sane time
@@ -251,12 +297,20 @@
           // plainly, here and on the page, rather than left to be inferred from
           // the moves.
           net = new N.CpuNet(parsed);
-          netNote = "NO WEBGPU (" + error.message + ") — running the network on "
-                  + "the cpu at seconds a move, which is far too slow to play well";
           net.slow = true;
+          // Only the big nets are unplayable on a CPU. The small one is built for
+          // exactly this case, so saying "far too slow to play well" about it
+          // would be false and would send people looking for a problem.
+          netNote = entry.needsGpu
+            ? entry.name + " on the CPU, NO WEBGPU (" + error.message + ") — seconds a "
+              + "move, far too slow to play well. Pick the small network instead."
+            : entry.name + " on the CPU — built for this, no GPU needed";
         }
+        progress("ready", net.slow && chosen.needsGpu
+          ? "CPU fallback · analysis will be slower"
+          : (chosen.name + " network ready"));
         return net;
-      })();
+      })().catch(error => { netLoading = null; throw error; });
       return netLoading;
     }
 
@@ -265,64 +319,71 @@
     /// Never two at once: a driven search holds leaves on the tree that only
     /// its own `deliver` can hand back, and starting a second over the top of
     /// it corrupts the arena.
-    let searching = false;
-    async function searchMove(play, sims, onProgress) {
-      if (searching) throw new Error("a search is already running");
-      const evaluator = await loadNetwork(onProgress);
+    let searching = false, stopRequested = false;
+    const progress = (phase, message) => {
+      if (typeof window.DAEDALUS_PROGRESS === "function") window.DAEDALUS_PROGRESS({ phase, message });
+    };
+    const requestStop = () => { stopRequested = true; };
+    async function searchMove(play, sims, onProgress, budget = Infinity) {
+      if (searching) throw new Error("A search is already running");
       searching = true;
+      stopRequested = false;
       try {
-        return await runSearch(evaluator, play, sims);
-      } finally {
-        searching = false;
-      }
+        const evaluator = await loadNetwork(onProgress);
+        const settings = cmd("settings");
+        // A CPU batch of 32 positions can take minutes before a queued stop
+        // gets a turn. One position per batch keeps cancellation practical.
+        if (evaluator.slow) cmd("set batch 1");
+        try { return await runSearch(evaluator, play, sims, budget); }
+        finally { if (evaluator.slow) cmd("set batch " + settings.batch); }
+      } finally { searching = false; }
     }
 
-    /// One analysis pass: the same loop, told not to play the move it finds.
-    async function driveSlice() {
-      if (searching || !net) return;
-      searching = true;
-      try {
-        await runSearch(net, false, 0);
-      } finally {
-        searching = false;
+    async function analysisSlice(onProgress) {
+      if (searching) return;
+      if (usingNet()) {
+        const settings = cmd("settings");
+        return searchMove(false, 0, onProgress, settings.slice_ms || 120);
       }
+      exports.daed_analyse_slice();
     }
 
-    async function runSearch(evaluator, play, sims) {
+    async function runSearch(evaluator, play, sims, budget) {
       const started = performance.now();
-      if (!beginSearch(sims || 0)) return { ok: false, error: "the game is over" };
-      // Grown to fit whatever the search hands over, rather than sized to a
-      // constant. This was a flat 16 while the medium and high presets hand
-      // over 32: forward() filled the first 16, subarray(0, count) CLAMPED to
-      // the array's real length instead of throwing, and deliver() then gave
-      // the module 16 answers for a batch of 32 -- which it indexed past, and
-      // the page showed "index out of bounds" with nothing to say where from.
-      let cap = 0, out = null;
-      const fit = n => {
-        if (out && cap >= n) return;
-        cap = Math.max(n, 32);
-        out = {
-          logits: new Float32Array(cap * evaluator.net.actions),
-          values: new Float32Array(cap), margins: new Float32Array(cap),
-          sigmas: new Float32Array(cap),
-        };
-      };
-      for (let round = 0; round < 100000; round++) {
-        const planes = searchPlanes();
-        const count = searchCount();
-        if (!count) break;
-        fit(count);
-        await evaluator.forward(count, planes, out);
-        checkSane(out, count, evaluator);
-        deliver({
-          logits: out.logits.subarray(0, count * evaluator.net.actions),
-          values: out.values.subarray(0, count),
-          margins: out.margins.subarray(0, count),
-          sigmas: out.sigmas.subarray(0, count),
-        });
-        if (searchDone()) break;
+      const before = cmd("state");
+      if (!beginSearch(sims || 0)) return { ok: false, error: "The game is over" };
+      try {
+        for (let round = 0; round < 100000; round++) {
+          const planes = searchPlanes();
+          const count = searchCount();
+          if (!count) break;
+          const actions = evaluator.net.actions;
+          const out = { logits: new Float32Array(count * actions), values: new Float32Array(count),
+                        margins: new Float32Array(count), sigmas: new Float32Array(count) };
+          // Presets may gather more leaves than fit the GPU's buffers. Evaluate
+          // chunks, then deliver the entire batch to the same pending search.
+          const chunk = evaluator.slow ? 1 : (evaluator.maxBatch || 16);
+          for (let at = 0; at < count; at += chunk) {
+            const n = Math.min(chunk, count - at);
+            const part = { logits: out.logits.subarray(at * actions, (at + n) * actions),
+              values: out.values.subarray(at, at + n), margins: out.margins.subarray(at, at + n),
+              sigmas: out.sigmas.subarray(at, at + n) };
+            await evaluator.forward(n, planes.subarray(at * 972, (at + n) * 972), part);
+            checkSane(part, n, evaluator);
+            if (netBroken()) throw new Error(netBroken());
+            // CPU inference must let worker messages through between positions.
+            await new Promise(resolve => setTimeout(resolve, 0));
+          }
+          deliver(out);
+          if (searchDone() || stopRequested || performance.now() - started >= budget) break;
+        }
+        return searchFinish(play, Math.round(performance.now() - started));
+      } catch (error) {
+        // A failed GPU batch must not leave the engine's pending-search flag
+        // or virtual losses alive. Rebuild at the same position before retry.
+        try { searchFinish(false, 0); cmd("moves " + before.history.join(" ")); } catch (_) {}
+        throw error;
       }
-      return searchFinish(play, Math.round(performance.now() - started));
     }
 
     // Whether the session is set to the network. Asked of the engine rather
@@ -392,9 +453,36 @@
     const netReady = () => !!net;
     const netStatus = () => netNote;
 
+    // --- the picker -------------------------------------------------------
+    //
+    // The list is the hardcoded table above, so the UI never has to ask the
+    // host what exists. `netAuto` lets the page say WHY a choice was made
+    // rather than leaving a phone user to wonder why they got the small one.
+    const netList = () => NETS.map(entry => ({
+      id: entry.id, name: entry.name, blurb: entry.blurb, needsGpu: entry.needsGpu,
+    }));
+    const netChoice = () => (chosen ? chosen.id : storedChoice());
+    const netAuto = async () => (storedChoice() ? "" : ((await gpuUsable()) ? "gpu" : "cpu"));
+
+    /// Switch networks. Drops the loaded evaluator so the next load picks the
+    /// new file up; the caller is expected to re-load and redraw.
+    function setNetChoice(id) {
+      if (!NET_BY_ID[id]) return false;
+      try { localStorage.setItem(CHOICE_KEY, id); } catch (error) { /* see storedChoice */ }
+      if (chosen && chosen.id === id) return true;
+      net = null;
+      netLoading = null;
+      chosen = null;
+      netNote = "";
+      sanityChecked = false;        // a different net deserves its own sanity check
+      sanityNote = "";
+      return true;
+    }
+
     window.DAEDALUS_WASM = { cmd, snapshot, single: true, beginSearch, searchCount,
                              searchPlanes, deliver, searchDone, searchFinish,
-                             loadNetwork, searchMove, netReady, netStatus, usingNet, headsNow, netBroken };
+                             loadNetwork, searchMove, analysisSlice, requestStop, netReady, netStatus, usingNet, headsNow, netBroken,
+                             netList, netChoice, setNetChoice, netAuto };
     window.dispatchEvent(new Event("daedalus-ready"));
   }
 

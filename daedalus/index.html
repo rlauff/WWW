@@ -9,10 +9,15 @@
   :root {
     --bg: #0e1013; --panel: #16191e; --line: #23282f; --ink: #e6e9ee; --dim: #7d8794;
     --cell: #1c2027; --cell-hi: #2b3646; --wall: #c8973f; --wall-ghost: #c8973f55;
-    --p1: #4c9aff; --p2: #ff7a59; --good: #5ac489; --accent: #4c9aff;
+    --p1: #ff7a59; --p2: #4c9aff; --good: #5ac489; --accent: #4c9aff;
     /* The eval bar covers the whole height of the board, so it uses deeper
        versions of the two player colours: the saturated ones shout at that size. */
-    --eval1: #2f6db8; --eval2: #a8503a;
+    /* The eval bar fills from the bottom for player one, so eval1 must be
+       player one's colour and eval2 player two's -- desaturated, because a
+       42px bar at full strength shouts louder than the board. They are
+       separate tokens rather than var(--p1)/var(--p2), so a swap of the
+       player colours has to be made here too or the bar reads inverted. */
+    --eval1: #a8503a; --eval2: #2f6db8;
     /* the board decides the width of everything under it */
     /* Three limits, whichever bites first.
          62vh   leaves room under it for Analysis and Puzzles, the second row
@@ -348,6 +353,7 @@
   svg.thinking .hit { cursor: progress; }
   svg.thinking .hit:hover { fill: transparent; }
 </style>
+<link rel="stylesheet" href="focus.css">
 </head>
 <body>
 <div class="banner" id="banner"></div>
@@ -367,6 +373,14 @@
         <button id="btn-auto">Auto-play</button>
         <button id="btn-undo" title="At the end of the game this takes the last move back; anywhere else it is one step back through it">Undo</button>
         <button id="btn-new">New game</button>
+      </div>
+      <!-- Deliberately here and not inside a <details>: on a phone the small
+           network is the difference between a playable page and a hung one, so
+           the control that picks it has to be visible without hunting. -->
+      <div class="row netpick" id="netpick" hidden>
+        <label for="netsel" title="which network file the page loads">Network</label>
+        <select id="netsel" class="grow"></select>
+        <span class="unit" id="netwhy"></span>
       </div>
       <div class="status" id="status" style="margin-top:10px"></div>
     </div>
@@ -488,7 +502,7 @@
           <select id="presetA" style="margin-left:auto"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option><option value="custom">Custom</option></select>
         </div>
         <div class="row"><label>Brain</label>
-          <select id="brainA"><option value="net">Network</option><option value="heurisitc">Heuristic</option></select>
+          <select id="brainA"><option value="net">Network</option><option value="heuristic">Heuristic</option></select>
           <input id="wtsA" class="grow" placeholder="newest in weights/"></div>
         <div class="row">
           <label class="switch" style="flex:0 0 auto"><input type="checkbox" id="overlay" checked><span class="track"></span> Overlay</label>
@@ -520,8 +534,8 @@
           <div class="row" style="margin-top:6px"><label>Margin</label><span id="headNote" class="unit">&mdash;</span></div>
         </div></details>
         <div class="row" style="margin-top:12px">
-          <label style="flex:0 0 auto">Depth</label>
-        <input id="fullSims" type="number" min="1" max="20000" step="100" value="400"
+          <label for="fullSims" style="flex:0 0 auto">Simulations</label>
+        <input id="fullSims" type="number" min="1" max="20000" step="100" value="800"
                style="width:76px" title="simulations spent on each position of the game">
         <button class="primary" id="btn-full" style="flex:0 0 auto">Full analysis</button>
           <button id="btn-full-stop" style="flex:0 0 auto;display:none">Stop</button>
@@ -610,8 +624,7 @@
   </div>
 </div>
 
-<script src="net.js"></script>
-<script src="app.js"></script>
+<script src="engine-client.js"></script>
 <script>
 "use strict";
 const C = 56, G = 10, STEP = C + G, SIZE = 9 * C + 8 * G;
@@ -660,13 +673,13 @@ function setBusy(value) {
   svg.classList.toggle("thinking", value);
 }
 
-// Two arenas of 28 bytes a node, so a node costs 56 bytes of resident memory.
+// Two arenas of 32 bytes a node, so a node costs 64 bytes of resident memory.
 // The big sizes take a noticeable moment to allocate and touch every page.
 const ARENAS = [
-  [131072, "128k · 7 MB"], [262144, "256k · 14 MB"], [524288, "512k · 28 MB"],
-  [1048576, "1M · 56 MB"], [2097152, "2M · 112 MB"], [4194304, "4M · 224 MB"],
-  [8388608, "8M · 448 MB"], [16777216, "16M · 0.9 GB"], [33554432, "32M · 1.8 GB"],
-  [67108864, "64M · 3.6 GB"], [134217728, "128M · 7.2 GB"], [268435456, "256M · 15 GB"],
+  [131072, "128k · 8 MiB"], [262144, "256k · 16 MiB"], [524288, "512k · 32 MiB"],
+  [1048576, "1M · 64 MiB"], [2097152, "2M · 128 MiB"], [4194304, "4M · 256 MiB"],
+  [8388608, "8M · 512 MiB"], [16777216, "16M · 1 GiB"], [33554432, "32M · 2 GiB"],
+  [67108864, "64M · 4 GiB"], [134217728, "128M · 8 GiB"], [268435456, "256M · 16 GiB"],
 ];
 // COUNTED IN SIMULATIONS, NOT SECONDS.
 //
@@ -685,15 +698,6 @@ const PRESETS = {
   medium: { time: 0, sims: 1200, threads: 16, batch: 32, arena: 1048576, slice: 120, exploration: 2 },
   high:   { time: 0, sims: 4000, threads: 16, batch: 32, arena: 4194304, slice: 200, exploration: 2 },
 };
-
-// The card's activation buffers are sized once, when the network is uploaded,
-// and a forward pass with more leaves than they hold cannot run. app.js used a
-// hardcoded 16 while medium and high ask for 32, so on either of those every
-// forward threw "batch larger than the buffers" -- a move could not be played
-// and live analysis sat blank, because its driver hits the same path every
-// 60 ms. Published from the presets themselves so adding one cannot silently
-// reintroduce the mismatch.
-window.DAEDALUS_MAX_BATCH = Math.max(...Object.values(PRESETS).map(p => p.batch));
 
 for (const id of ["arena1", "arena2", "arenaA"]) {
   const select = $(id);
@@ -719,7 +723,8 @@ const over = () => state && state.outcome !== null && state.outcome !== undefine
 const roleOf = side => (side === 1 ? "p1" : "p2");
 // The analysis engine answers for the position it is searching. After a move
 // the next poll still carries the old one, so check before drawing it.
-const freshSnap = () => !!(snap && snap.moves && snap.moves.length && state && snap.plies === state.plies);
+const positionKey = at => at ? JSON.stringify([at.pos, at.walls, at.h, at.v, at.to_move, at.history]) : "";
+const freshSnap = () => !!(snap && snap.visits > 0 && snap.moves && snap.moves.length && state && positionKey(snap) === positionKey(state));
 
 // The wall count, as a figure plus one pip per wall still in hand. Ten pips
 // read as a quantity at a glance in a way that the numeral alone does not,
@@ -763,9 +768,7 @@ async function post(url, path, body) {
 // development build serves. Nothing else on the page knows the difference.
 const WASM = () => window.DAEDALUS_WASM || null;
 // A model server this supervisor started, as HOST:PORT. Empty in the browser
-// and when run.sh could not start one; then "Network" means the forward pass
-// compiled into the engine, which is correct and about six hundred times
-// slower. Asked once at start-up.
+// build. Native network play requires this GPU service. Asked once at startup.
 let MODEL = "";
 function wasmAnswer(reply) {
   if (reply && reply.ok === false) throw new Error(reply.error || "command failed");
@@ -773,44 +776,7 @@ function wasmAnswer(reply) {
 }
 const sup = cmd => {
   const web = WASM();
-  if (!web) return post(SUP, "/cmd", cmd);
-  // A move played by the network cannot be one call: the card is reached
-  // through promises and the search has to stop in the middle to wait for it.
-  // The answer is the same object `genmove` and `hint` return, so nothing above
-  // here knows which of the two paths a move came out of.
-  const word = cmd.trim().split(/\s+/)[0];
-  // `genmove` SEARCHES BUT DOES NOT PLAY here, and that is not a detail.
-  //
-  // Served, the page drives four engines: one a side, one for analysis, and the
-  // supervisor that holds the real game. `genmove` plays the move in the engine
-  // that found it, and the broadcast afterwards plays it in the other three --
-  // `except` keeps it from reaching the first one twice.
-  //
-  // In the browser all four are the SAME session, so `except` has nothing to
-  // exclude: the move would be played by `genmove` and then again by the
-  // broadcast, two plies for one move. That is the engine moving twice in a row
-  // and then calling the page's next move illegal, because the board it holds
-  // has run ahead of the one on screen.
-  //
-  // So the search stops short of playing and the broadcast does it once.
-  if (word === "genmove") {
-    if (web.usingNet()) {
-      return web.searchMove(false, 0, netProgress).then(answer => {
-        const note = netBackendNote();
-        if (note && /NO WEBGPU/.test(note)) say(note, true);
-        return wasmAnswer(answer);
-      });
-    }
-    return Promise.resolve().then(() => wasmAnswer(web.cmd("hint")));
-  }
-  if (word === "hint" && web.usingNet()) {
-    return web.searchMove(false, 0, netProgress).then(wasmAnswer);
-  }
-  // Same reason: the overlay's heads are on the card too.
-  if (word === "heads" && web.usingNet()) {
-    return web.headsNow().then(wasmAnswer);
-  }
-  return Promise.resolve().then(() => wasmAnswer(web.cmd(cmd)));
+  return web ? web.command(cmd).then(wasmAnswer) : post(SUP, "/cmd", cmd);
 };
 
 // The weight file is ninety odd megabytes and only fetched when a network is
@@ -916,31 +882,20 @@ async function engCmd(role, cmd) {
 
 async function ensureEngine(role) {
   if (roles[role]) return roles[role];
-  // Nothing to start: the session is already here, and the three seats are
-  // three views of it. Recorded so the panel can report what it is thinking
-  // with, exactly as it does for a process.
-  if (WASM()) {
-    // The same steps as a spawned engine gets, and for the same reason: without
-    // pushBrain the session keeps the heuristic it started with, and every move
-    // this seat makes would be played by that -- quickly, and badly -- while the
-    // select above claimed a network. Skipping applySettings left it on the
-    // built-in time and arena as well.
-    roles[role] = { id: 0, url: "wasm", applied: {}, describe: "", weights: "" };
-    await syncEngine(role);
+  let engine;
+  try {
+    const info = WASM() ? { id: 0, url: "wasm" } : await post(SUP, "/spawn");
+    engine = roles[role] = { ...info, applied: {}, describe: "", weights: "" };
+    if (!WASM()) await syncEngine(role);
     await pushBrain(role);
-    await applySettings(role, true);
+    await applySettings(role, false);
     await readEngine(role);
-    renderPanel();
-    return roles[role];
+    return engine;
+  } catch (error) {
+    roles[role] = null;
+    if (engine && !WASM()) post(SUP, "/kill", String(engine.id)).catch(() => {});
+    throw error;
   }
-  const info = await post(SUP, "/spawn");
-  roles[role] = { id: info.id, url: info.url, applied: {}, describe: "", weights: "" };
-  await syncEngine(role);
-  await pushBrain(role);
-  await applySettings(role, true);
-  await readEngine(role);
-  renderPanel();
-  return roles[role];
 }
 
 // What that engine says it is thinking with, asked of the engine itself. The
@@ -950,7 +905,7 @@ async function readEngine(role) {
   const engine = roles[role];
   if (!engine) return;
   try {
-    const answer = await post(engine.url, "/cmd", "state");
+    const answer = await engCmd(role, "state");
     engine.describe = answer.brain || "";
     engine.weights = answer.weights || "";
   } catch (problem) {
@@ -962,7 +917,7 @@ async function readEngine(role) {
 async function stopEngine(role) {
   // There is one instance and it is not going anywhere; forgetting the role is
   // the whole of it.
-  if (WASM()) { roles[role] = null; renderPanel(); return; }
+  if (WASM()) { if (role === "an") await sup("analyze off"); roles[role] = null; renderPanel(); return; }
   const engine = roles[role];
   if (!engine) return;
   roles[role] = null;
@@ -984,12 +939,14 @@ async function pushBrain(role) {
     const which = role === "an" ? "A" : (role === "p1" ? "1" : "2");
     const kind = $("brain" + which).value;
     const file = $("wts" + which).value.trim();
-    // With a model server available, "Network" means THAT network -- on the
-    // card, through a socket -- rather than the same weights loaded into this
-    // process as cpu code. A file typed into the box still wins: asking for a
-    // particular snapshot has to keep meaning that.
+    // Native network play always goes through the GPU model server.
+    // A weights override must never switch an otherwise healthy GPU to CPU.
+    if (kind === "net" && !WASM()) {
+      if (!MODEL) throw new Error("Network play requires the GPU model server. Restart the interface with GPU service available.");
+      if (file) throw new Error("Network play uses the GPU server's weights. Clear the weights override to use it; select other weights when starting the server.");
+    }
     const wanted = kind !== "net" ? "brain heuristic"
-                 : (MODEL && !file) ? "brain remote " + MODEL
+                 : !WASM() ? "brain remote " + MODEL
                  : "brain net " + file;
     // Served, each seat has an engine of its own and remembers its own brain.
     // In the browser the three seats are one session, which can only think with
@@ -1012,7 +969,6 @@ async function pushBrain(role) {
     engine.applied = {};          // the rebuild forgets the search settings
     await applySettings(role, true);
     await readEngine(role);
-    if (role === "an" && $("analyse").checked) await engCmd("an", "analyze on");
 }
 
 // Only sends what actually changed. Arena is the one that matters: it rebuilds
@@ -1036,9 +992,12 @@ async function applySettings(role, force) {
                             threads: Math.max(1, s.threads), exploration: s.exploration,
                             arena: s.arena, batch: Math.max(1, s.batch) },
                            GREEDY))(settings(role === "p1" ? 1 : 2));
+  // The browser roles share one session. Read its actual settings so another
+  // role's cached settings cannot suppress a necessary change or rebuild it twice.
+  if (WASM()) engine.applied = await sup("settings");
   let rebuilt = false;
   for (const key in want) {
-    if (!force && engine.applied[key] === want[key]) continue;
+    if (engine.applied[key] === want[key]) continue;
     await engCmd(role, "set " + key + " " + want[key]);
     engine.applied[key] = want[key];
     rebuilt = rebuilt || key === "arena";
@@ -1069,7 +1028,7 @@ async function resyncAll() {
     if (!roles[role]) continue;
     try {
       await syncEngine(role);
-      if (role === "an" && $("analyse").checked) await engCmd("an", "analyze on");
+
     } catch (e) { /* engCmd has already dropped it */ }
   }
   redraw();
@@ -1117,8 +1076,41 @@ function deco(tag, attrs) {
   return el(tag, attrs);
 }
 
+let boardPosition = "", analysisLayer = null;
+// Saved searches belong to the position before each move. Keep them available
+// during review without starting another engine or showing a different game's results.
+function savedAnalysisForBoard() {
+  if (!state || !full || game.cursor >= full.upto || game.cursor > sharedPrefix()) return null;
+  const shot = full.shots && full.shots[game.cursor];
+  return shot && positionKey(shot) === positionKey(state) ? shot : null;
+}
+function analysisForBoard() {
+  return freshSnap() ? snap : savedAnalysisForBoard();
+}
+
+function updateBoardAnalysis() {
+  if (!analysisLayer || !state) return;
+  analysisLayer.replaceChildren();
+  const me = state.pos[state.to_move - 1], other = state.pos[2 - state.to_move];
+  if (freshHeads() && headsWanted()) renderHeads(analysisLayer);
+  const shot = analysisForBoard();
+  if ($("overlay").checked && shot && shot.moves && shot.moves.length) renderOverlay(me, other, analysisLayer, shot);
+  const saved = savedAnalysisForBoard();
+  const best = saved && full.best[game.cursor];
+  if (!freshSnap() && best && best !== game.labels[game.cursor]) {
+    renderMoveOutline(best, me, other, analysisLayer,
+      { stroke: "var(--accent)", "stroke-width": 4, "data-ai-move": best });
+  }
+}
+
 function render() {
+  // Live results replace only decoration. Keep cells and wall targets alive
+  // across pointerdown/pointerup, even when several snapshots arrive between.
+  const position = JSON.stringify([positionKey(state), kind(1), kind(2), game.cursor, game.labels[game.cursor]]);
+  if (position === boardPosition && analysisLayer) { updateBoardAnalysis(); return; }
+  boardPosition = position;
   svg.textContent = "";
+  analysisLayer = null;
   if (!state) return;
   const me = state.to_move === 1 ? state.pos[0] : state.pos[1];
   const other = state.to_move === 1 ? state.pos[1] : state.pos[0];
@@ -1130,13 +1122,13 @@ function render() {
     else targets.set(destination(m.label, me, other), m.i);
   }
 
-  svg.appendChild(deco("rect", { x: 0, y: sy(8), width: SIZE, height: C, rx: 8, fill: "#4c9aff10" }));
-  svg.appendChild(deco("rect", { x: 0, y: sy(0), width: SIZE, height: C, rx: 8, fill: "#ff7a5910" }));
+  svg.appendChild(deco("rect", { x: 0, y: sy(8), width: SIZE, height: C, rx: 8, fill: "#ff7a5910" }));
+  svg.appendChild(deco("rect", { x: 0, y: sy(0), width: SIZE, height: C, rx: 8, fill: "#4c9aff10" }));
 
   for (let y = 0; y < 9; y++) for (let x = 0; x < 9; x++) {
     const cell = x + 9 * y;
     const hit = myTurn && targets.has(cell);
-    const rect = el("rect", { x: sx(x), y: sy(y), width: C, height: C, rx: 7, class: "cell" + (hit ? " target" : "") });
+    const rect = el("rect", { x: sx(x), y: sy(y), width: C, height: C, rx: 7, class: "cell" + (hit ? " target" : ""), ...(hit ? { "data-move": targets.get(cell) } : {}) });
     // Checked here rather than above: if a redraw is ever missed the square is
     // still live, and a click during a search is simply ignored.
     if (hit) rect.onclick = () => { if (!busy) play(targets.get(cell)); };
@@ -1150,8 +1142,9 @@ function render() {
       svg.appendChild(deco("rect", { x: sx(wx) + C, y: sy(wy + 1), width: G, height: 2 * C + G, rx: 4, fill: "var(--wall)" }));
   }
 
-  if (freshHeads() && headsWanted()) renderHeads();
-  if ($("overlay").checked && freshSnap()) renderOverlay(me, other);
+  analysisLayer = deco("g", { id: "board-analysis", "aria-hidden": "true" });
+  svg.appendChild(analysisLayer);
+  updateBoardAnalysis();
 
   const pawn = (cell, colour) => {
     const x = cell % 9, y = (cell - x) / 9;
@@ -1168,7 +1161,7 @@ function render() {
       const box = orientation === "H"
         ? { x: sx(wx), y: sy(wy + 1) + C, width: 2 * C + G, height: G }
         : { x: sx(wx) + C, y: sy(wy + 1), width: G, height: 2 * C + G };
-      const hit = el("rect", Object.assign({ rx: 4, class: "hit" }, box));
+      const hit = el("rect", Object.assign({ rx: 4, class: "hit", "data-move": id }, box));
       hit.onclick = () => { if (!busy) play(id); };
       svg.appendChild(hit);
     }
@@ -1180,48 +1173,64 @@ function render() {
 // cursor has reached the end of the game.
 function renderNext(me, other) {
   const played = game.labels[game.cursor];
-  if (!played) return;
-  const ring = { fill: "none", stroke: "var(--good)", "stroke-width": 2.5 };
-  if (played[0] === "H" || played[0] === "V") {
-    const wx = +played[1], wy = +played[2];
-    const box = played[0] === "H"
+  if (played) renderMoveOutline(played, me, other, svg,
+    { stroke: "var(--good)", "stroke-width": 2.5 });
+}
+
+function renderMoveOutline(label, me, other, layer, style) {
+  const ring = { fill: "none", ...style };
+  if (label[0] === "H" || label[0] === "V") {
+    const wx = +label[1], wy = +label[2];
+    const box = label[0] === "H"
       ? { x: sx(wx), y: sy(wy + 1) + C, width: 2 * C + G, height: G }
       : { x: sx(wx) + C, y: sy(wy + 1), width: G, height: 2 * C + G };
-    svg.appendChild(deco("rect", Object.assign({ rx: 4 }, box, ring)));
+    layer.appendChild(deco("rect", { rx: 4, ...box, ...ring }));
   } else {
-    const cell = destination(played, me, other);
+    const cell = destination(label, me, other);
     const x = cell % 9, y = (cell - x) / 9;
-    svg.appendChild(deco("circle", Object.assign(
-      { cx: sx(x) + C / 2, cy: sy(y) + C / 2, r: C * 0.4 }, ring)));
+    layer.appendChild(deco("circle", {
+      cx: sx(x) + C / 2, cy: sy(y) + C / 2, r: C * 0.4, ...ring }));
   }
 }
 
-function renderOverlay(me, other) {
-  const top = snap.moves.slice(0, Math.max(1, +$("topn").value));
-  const most = Math.max.apply(null, top.map(m => m.visits).concat([1]));
-  const total = snap.visits || 1;
-  top.forEach((m, rank) => {
-    const alpha = 0.14 + 0.5 * (m.visits / most);
-    const tint = m.value > 0.15 ? "90,196,137" : m.value < -0.15 ? "255,122,89" : "160,170,185";
+// Blue means the engine choice; alternatives use the history's loss scale.
+function candidateColour(move, best) {
+  return move.i === best.i ? "var(--accent)" : lossColour(Math.max(0, best.value - move.value));
+}
+function renderOverlay(me, other, layer, shot) {
+  const top = shot.moves.slice(0, Math.max(1, +$("topn").value));
+  const best = shot.moves[0];
+  for (const m of top) {
+    const colour = candidateColour(m, best);
+    let cx, cy;
     if (m.label[0] === "H" || m.label[0] === "V") {
       const wx = +m.label[1], wy = +m.label[2];
       const box = m.label[0] === "H"
         ? { x: sx(wx), y: sy(wy + 1) + C, width: 2 * C + G, height: G }
         : { x: sx(wx) + C, y: sy(wy + 1), width: G, height: 2 * C + G };
-      svg.appendChild(deco("rect", Object.assign({ rx: 4, fill: "rgba(" + tint + "," + alpha + ")" }, box)));
+      layer.appendChild(deco("rect", { ...box, rx: 4, fill: colour, opacity: .65 }));
+      // Place labels inside the uniquely selectable segment, away from the
+      // crossing where horizontal and vertical wall targets overlap.
+      cx = m.label[0] === "H" ? box.x + C / 2 : box.x + G / 2;
+      cy = m.label[0] === "H" ? box.y + G / 2 : box.y + C + G + C / 2;
+      // A compact badge stays legible over narrow wall gaps and rotates with text.
+      const badge = deco("g", { class: "visit-badge" });
+      const badgeWidth = Math.max(20, m.visits.toLocaleString().length * 6 + 6);
+      badge.appendChild(deco("rect", { x: cx - badgeWidth / 2, y: cy - 8, width: badgeWidth, height: 16, rx: 3,
+        fill: "var(--bg)", stroke: colour, "stroke-width": 1 }));
+      layer.appendChild(badge);
     } else {
       const cell = destination(m.label, me, other);
       const x = cell % 9, y = (cell - x) / 9;
-      svg.appendChild(deco("circle", { cx: sx(x) + C / 2, cy: sy(y) + C / 2, r: C * 0.42,
-        fill: "rgba(" + tint + "," + alpha + ")" }));
-      if (rank < 4) {
-        const text = deco("text", { x: sx(x) + C / 2, y: sy(y) + C / 2 + 4, "text-anchor": "middle",
-          "font-size": 13, fill: "#e6e9ee", "font-weight": 600 });
-        text.textContent = Math.round(100 * m.visits / total) + "%";
-        svg.appendChild(text);
-      }
+      cx = sx(x) + C / 2; cy = sy(y) + C / 2;
+      layer.appendChild(deco("circle", { cx, cy, r: C * 0.42, fill: colour, opacity: .4,
+        stroke: colour, "stroke-width": 2 }));
     }
-  });
+    const text = deco("text", { x: cx, y: cy + 3, "text-anchor": "middle", "font-size": 10,
+      fill: "#e5edf7cc", "font-weight": 500, class: "move-visits", "data-move": m.i });
+    text.textContent = m.visits.toLocaleString();
+    layer.appendChild(text);
+  }
 }
 
 // ---------------------------------------------------------------- the game
@@ -1250,7 +1259,7 @@ async function syncCursor() {
   headsPly = -1;
   await broadcast("moves " + movesTo(game.cursor));
   await refresh();
-  if (roles.an && $("analyse").checked) await engCmd("an", "analyze on");
+
 }
 
 async function gotoPly(ply) {
@@ -1500,12 +1509,12 @@ async function runFullAnalysis() {
   // machine where one evaluation takes longer than the slice, every ply got the
   // root evaluation and nothing else -- an "analysis" that was really just the
   // raw network opinion, and silently so.
-  const perMove = Math.max(1, Math.min(20000, +$("fullSims").value || 400));
+  const perMove = Math.max(1, Math.min(20000, +$("fullSims").value || 800));
   fullRunning = true;
   fullStop = false;
   auto = false;                       // a pass takes minutes; auto play must not wake up into it
   $("btn-auto").textContent = "Auto-play";
-  full = { moves: game.moves.slice(), evals: [], best: [], bestName: [], upto: 0, done: false, ms: perMove };
+  full = { moves: game.moves.slice(), evals: [], best: [], bestName: [], shots: [], upto: 0, done: false, ms: perMove };
   renderFull();
   await withBusy(async () => {
     await ensureEngine("an");
@@ -1528,6 +1537,12 @@ async function runFullAnalysis() {
         } else {
           const hint = await engCmd("an", "hint");
           const shot = await engCmd("an", "status");
+          // The hint is the engine's actual choice. With tied visit counts,
+          // snapshot ranking may put another move first; keep review consistent.
+          const candidates = shot.moves || [];
+          const choice = candidates.find(move => move.label === hint.label);
+          full.shots[ply] = { ...shot, moves: choice
+            ? [choice, ...candidates.filter(move => move !== choice)] : candidates };
           full.evals[ply] = typeof shot.value === "number" ? shot.value : hint.value;
           full.best[ply] = hint.label;
           full.bestName[ply] = nameOf(hint.label, at);
@@ -1542,10 +1557,11 @@ async function runFullAnalysis() {
     }
   });
   fullRunning = false;
+  if (analysisPending) { analysisPending = false; setAnalysis($("analyse").checked); }
   renderFull();
   redraw();
   say(full.done
-    ? "Analysed " + full.moves.length + " moves, " + perMove + " ms a position."
+    ? "Analysed " + full.moves.length + " moves, " + perMove + " simulations a position."
     : "Stopped after " + Math.max(0, full.upto - 1) + " of " + full.moves.length + " moves.");
 }
 
@@ -1554,6 +1570,10 @@ async function runFullAnalysis() {
 // flicked while it ran is still obeyed.
 async function restoreAnalysis() {
   if (!roles.an) return;
+  // A full pass temporarily visits every position in the shared wasm session.
+  // Restore the board even when live analysis is switched off.
+  await engCmd("an", "moves " + movesTo(game.cursor));
+  snap = null; heads = null; headsPly = "";
   if (!$("analyse").checked) { await stopEngine("an"); return; }
   try {
     roles.an.applied = {};
@@ -1561,7 +1581,7 @@ async function restoreAnalysis() {
     await applySettings("an", true);
     await engCmd("an", "moves " + movesTo(game.cursor));
     await engCmd("an", "analyze on");
-  } catch (problem) { /* the engine is gone and engCmd has already dropped it */ }
+  } catch (problem) { setAnalysisStatus("error", problem.message); }
 }
 
 function renderFull() {
@@ -1732,7 +1752,15 @@ function brainOf(role, which) {
   // of the two -- so the page announced "no network loaded", in red, for the
   // case that is actually working properly.
   const remote = engine.describe.indexOf("model server") === 0;
-  const net = engine.describe.indexOf("network") === 0 || remote;
+  // WHAT COUNTS AS A NETWORK MUST NOT BE A LIST OF ARCHITECTURE NAMES. This
+  // check has now been wrong twice for the same reason: once for "model
+  // server", and again when the trunk became a transformer and the evaluator
+  // started describing itself as "transformer d384 x16 layers" rather than
+  // "network ...". Both times the page announced "no network loaded", in red,
+  // over a network that was loaded and working. The evaluator has exactly one
+  // answer that is NOT a network, so test for that instead and stop guessing
+  // at the others.
+  const net = remote || engine.describe.indexOf("heuristic") !== 0;
   if (wanted === "net" && !net) {
     return { text: engine.describe + " — no network loaded", bad: true, net: false };
   }
@@ -2017,17 +2045,17 @@ function renderPanel() {
 // overlay so both can be read together.
 const HEADS = ["walk_mover", "walk_other", "wall_h", "wall_v"];
 let heads = null;
-let headsPly = -1;
+let headsPly = "", headsError = "", headsLoading = false, headsRetryAt = 0;
 
 const headGain = key => +$("head-" + key).value / 100;
 const headsWanted = () => HEADS.some(key => headGain(key) > 0);
-const freshHeads = () => !!(heads && state && heads.at === state.plies);
+const freshHeads = () => !!(heads && state && heads.at === positionKey(state));
 // The pawn layers are painted in the colour of the player they belong to, and
 // which player is the mover changes with the turn.
 function headColour(key) {
   const moverIsOne = freshHeads() ? heads.mover === 1 : !state || state.to_move === 1;
-  if (key === "walk_mover") return moverIsOne ? "76,154,255" : "255,122,89";
-  if (key === "walk_other") return moverIsOne ? "255,122,89" : "76,154,255";
+  if (key === "walk_mover") return moverIsOne ? "255,122,89" : "76,154,255";
+  if (key === "walk_other") return moverIsOne ? "76,154,255" : "255,122,89";
   return "226,176,74";
 }
 
@@ -2036,7 +2064,10 @@ function renderHeadRows() {
   const live = roles.an && roles.an.describe;
   // Only a network has heads. The heuristic answers the question with an error,
   // which as a silent empty board is indistinguishable from a broken slider.
-  const usable = !analysing || !live || live.indexOf("network") === 0;
+  // Tested by excluding the heuristic rather than by naming the architectures:
+  // "transformer d384 x16 layers" and "model server at HOST:PORT" both have
+  // heads, and both used to fail a check that looked for a "network" prefix.
+  const usable = !analysing || !live || live.indexOf("heuristic") !== 0;
   for (const row of document.querySelectorAll(".head-row")) {
     const key = row.dataset.head;
     const gain = headGain(key);
@@ -2048,32 +2079,28 @@ function renderHeadRows() {
   }
   if (!analysing) $("headNote").textContent = "—";
   else if (!usable) $("headNote").textContent = "the heuristic predicts nothing, switch the analysis brain to Network";
-  else if (!freshHeads()) $("headNote").textContent = headsWanted() ? "…" : "—";
+  else if (!freshHeads()) $("headNote").textContent = headsError || (headsWanted() ? (headsLoading ? "Loading predictions…" : "Waiting for predictions…") : "—");
 }
 
 async function refreshHeads() {
-  if (!headsWanted() || !roles.an) {
-    heads = null;
-    renderHeadRows();
-    return;
-  }
-  const asked = state ? state.plies : -1;
+  if (headsLoading || !headsWanted() || !roles.an || !$("analyse").checked) return;
+  const asked = positionKey(state);
+  headsLoading = true;
+  headsError = "";
   try {
     const answer = await engCmd("an", "heads");
-    // Stamped with the position it was asked about. A reply that arrives after
-    // the board has moved on belongs to the old position and is not drawn.
-    heads = answer.ok ? Object.assign(answer, { at: asked }) : null;
+    if (asked !== positionKey(state)) return;
+    heads = { ...answer, at: asked };
+    headsPly = asked;
+    if (freshHeads()) $("headNote").textContent = (heads.margin >= 0 ? "+" : "") + heads.margin.toFixed(1) + " steps for player " + heads.mover;
   } catch (problem) {
     heads = null;
-  }
-  if (freshHeads()) {
-    $("headNote").textContent = (heads.margin >= 0 ? "+" : "") + heads.margin.toFixed(1) +
-      " steps for player " + heads.mover;
-  }
-  renderHeadRows();
+    headsError = "Predictions unavailable: " + problem.message + ". Retrying…";
+    headsRetryAt = Date.now() + 5000;
+  } finally { headsLoading = false; renderHeadRows(); }
 }
 
-function renderHeads() {
+function renderHeads(layer) {
   for (const key of HEADS) {
     const gain = headGain(key), map = heads[key];
     if (!gain || !map) continue;
@@ -2091,10 +2118,10 @@ function renderHeads() {
         const box = vertical
           ? { x: sx(x) + C, y: sy(y + 1), width: G, height: 2 * C + G }
           : { x: sx(x), y: sy(y) - G, width: 2 * C + G, height: G };
-        svg.appendChild(deco("rect", Object.assign(box,
+        layer.appendChild(deco("rect", Object.assign(box,
           { fill: "rgb(" + colour + ")", opacity: Math.min(0.9, weight).toFixed(3), rx: 2 })));
       } else {
-        svg.appendChild(deco("rect", { x: sx(x) + 4, y: sy(y) + 4, width: C - 8, height: C - 8,
+        layer.appendChild(deco("rect", { x: sx(x) + 4, y: sy(y) + 4, width: C - 8, height: C - 8,
           fill: "rgb(" + colour + ")", opacity: Math.min(0.55, weight).toFixed(3), rx: 4 }));
       }
     }
@@ -2103,27 +2130,68 @@ function renderHeads() {
 
 // ---------------------------------------------------------------- flow
 
-function redraw() { render(); renderPanel(); }
+let renderKey = "";
+function redraw() {
+  const key = JSON.stringify([positionKey(state), analysisForBoard(), full && full.best[game.cursor], heads, HEADS.map(headGain),
+    $("overlay").checked, $("topn").value, kind(1), kind(2), game.cursor, game.labels[game.cursor]]);
+  if (key !== renderKey) { renderKey = key; render(); }
+  renderPanel();
+  if (window.focusRender) window.focusRender();
+}
 
-// Everything that talks to an engine goes through here. The board is drawn
-// again in the finally block, so its click handlers always come back, whether
-// the action worked, failed or threw half way through.
+let analysisState = { phase: "off", message: "Enable to see candidate moves." };
+let analysisPending = false, polling = false, lastAnalysisUpdate = 0;
+function setAnalysisStatus(phase, message) {
+  analysisState = { phase, message };
+  if (window.focusRender) window.focusRender();
+}
+async function resumeLive() {
+  if (!$("analyse").checked || !roles.an || fullRunning) return;
+  await pushBrain("an");
+  await applySettings("an", false);
+  const result = await engCmd("an", "analyze on");
+  if (!result.searching) setAnalysisStatus("idle", over() ? "Game over. Choose an earlier position to analyze." : "Analysis is paused.");
+  else if (!freshSnap()) setAnalysisStatus("waiting", "Searching for the first candidate moves…");
+}
+window.addEventListener("engine-progress", ({ detail }) => {
+  if ($("analyse").checked) setAnalysisStatus(detail.phase, detail.message);
+  if (busy) say(detail.message);
+});
+window.addEventListener("analysis-error", ({ detail }) => {
+  setAnalysisStatus("error", detail.message);
+  say(detail.message, true);
+});
+window.addEventListener("analysis-snapshot", ({ detail }) => {
+  if (!$("analyse").checked || positionKey(detail) !== positionKey(state)) return;
+  snap = detail;
+  lastAnalysisUpdate = Date.now();
+  setAnalysisStatus(detail.full ? "idle" : freshSnap() ? "running" : "waiting", detail.full ? "Search memory is full. Increase the arena or choose another position." : freshSnap() ? "Overlay ready · updated just now" : "Evaluating candidate moves…");
+  redraw();
+});
+
 async function withBusy(work) {
   if (busy) return false;
   setBusy(true);
   redraw();
   let ok = true;
   try {
+    if (WASM() && roles.an) await sup("analyze off");
     await work();
+    if (analysisState.phase !== "error") await resumeLive();
   } catch (e) {
     ok = false;
     say(e.message, true);
+    if ($("analyse").checked) setAnalysisStatus("error", e.message);
     auto = false;
     $("btn-auto").textContent = "Auto-play";
     await resyncAll();
   } finally {
     setBusy(false);
     redraw();
+    if (analysisPending) {
+      analysisPending = false;
+      setTimeout(() => setAnalysis($("analyse").checked), 0);
+    }
   }
   return ok;
 }
@@ -2139,22 +2207,23 @@ async function refresh() {
 }
 
 async function poll() {
-  if (!roles.an || busy || !$("analyse").checked) return;
+  if (polling || !roles.an || busy || !$("analyse").checked || analysisState.phase === "error") return;
+  polling = true;
   try {
-    // The one place that reached past the transport and fetched a URL. In the
-    // browser there is no URL to fetch -- `roles.an.url` is a label, not an
-    // address -- so this asked for "wasm/status", got a 404, and swallowed it:
-    // live analysis would have sat there showing nothing for ever.
     const web = WASM();
-    snap = web ? web.snapshot() : await (await fetch(roles.an.url + "/status")).json();
-    // The heads only change when the position does, and asking costs a forward
-    // pass, so follow the ply rather than the poll.
-    if (headsWanted() && state && headsPly !== state.plies) {
-      headsPly = state.plies;
-      await refreshHeads();
+    const response = web ? await web.snapshot() : await (await fetch(roles.an.url + "/status", { signal: AbortSignal.timeout(10000) })).json();
+    if (positionKey(response) === positionKey(state)) {
+      snap = response;
+      if (freshSnap()) {
+        if (!web) lastAnalysisUpdate = Date.now();
+        setAnalysisStatus(response.full ? "idle" : "running", response.full ? "Search memory is full. Increase the arena or choose another position." : "Overlay ready · updated just now");
+      } else if (over()) setAnalysisStatus("idle", "Game over. Choose an earlier position to analyze.");
+      else setAnalysisStatus("waiting", "Searching for the first candidate moves…");
     }
+    if (headsWanted() && state && headsPly !== positionKey(state) && Date.now() >= headsRetryAt) await refreshHeads();
     redraw();
-  } catch (e) { /* keep the last reading, the next poll will catch up */ }
+  } catch (e) { setAnalysisStatus("error", "Analysis unavailable: " + e.message); }
+  finally { polling = false; }
 }
 
 // The supervisor owns the position, so check on it now and then. This also
@@ -2164,6 +2233,7 @@ async function tick() {
   if (busy || fullRunning) return;
   let fresh;
   try { fresh = await sup("state"); } catch (e) { return; }
+  if (busy || fullRunning) return;
   const history = fresh.history || [];
   const agreed = history.length === game.cursor
     && history.every((mv, i) => mv === game.moves[i]);
@@ -2187,16 +2257,19 @@ async function tick() {
 }
 
 async function setAnalysis(on) {
+  if (busy || fullRunning) {
+    analysisPending = true;
+    setAnalysisStatus("waiting", "Waiting for the current operation to finish…");
+    return;
+  }
+  setAnalysisStatus(on ? "loading" : "off", on ? "Starting analysis…" : "Enable to see candidate moves.");
   await withBusy(async () => {
+    snap = null; heads = null; headsPly = ""; headsError = ""; headsRetryAt = 0;
     if (on) {
-      renderPanel();
       await ensureEngine("an");
-      await engCmd("an", "analyze on");
-    } else {
-      snap = null;
-      heads = null;
-      await stopEngine("an");
-    }
+      if ($("analyse").checked) await resumeLive();
+      else await stopEngine("an");
+    } else await stopEngine("an");
   });
 }
 
@@ -2224,7 +2297,7 @@ async function play(index) {
           + (dropped === 1 ? " move" : " moves") + " after it went.");
     }
     await refresh();
-    if (roles.an && $("analyse").checked) await engCmd("an", "analyze on");
+  
   });
   if (played) judgePuzzleMove(played, plyBefore);
   scheduleAi();
@@ -2255,7 +2328,7 @@ async function aiMove() {
     say("Player " + side + " played " + res.label + " · " +
         res.simulations.toLocaleString() + " sims in " + res.ms + " ms · value " + res.value.toFixed(3));
     await refresh();
-    if (roles.an && $("analyse").checked) await engCmd("an", "analyze on");
+  
   });
   scheduleAi();
 }
@@ -2394,25 +2467,31 @@ function renderPuzzleList() {
 // it happened at, so putting one on the board is the ordinary game load with
 // the cursor parked on the position -- there is no second path here.
 async function openPuzzle(i) {
-  const entry = await puzzleRecord(i);
-  if (!entry) return;
-  puz.at = i;
-  puz.live = entry;
-  puz.answered = false;
-  puz.guesses = [];
-  await loadGame(entry.line.slice(0, entry.ply), "puzzle " + (i + 1), entry.ply);
-  // Whoever is to move is the one being asked, so that seat becomes human and
-  // the board stops answering until "play it out" says otherwise.
-  $("kind" + entry.to_move).value = "human";
-  $("kind" + (entry.to_move === 1 ? 2 : 1)).value = "human";
-  // Auto play left on from before would answer the moment the position lands,
-  // which is the one thing a puzzle must not do.
-  auto = false;
-  $("btn-auto").textContent = "Auto-play";
-  await refresh();
-  puzzleFocus(true);
-  showPuzzle();
-  renderPuzzleList();
+  if (busy) return;
+  await withBusy(async () => {
+    const entry = await puzzleRecord(i);
+    if (!entry) return;
+    $("analyse").checked = false;
+    setAnalysisStatus("off", "Enable to see candidate moves.");
+    await stopEngine("an");
+    snap = null; heads = null; headsPly = "";
+    auto = false;
+    $("btn-auto").textContent = "Auto-play";
+    // Disable automatic replies before loading, including while asynchronous
+    // worker commands are rebuilding the puzzle's history.
+    $("kind1").value = "human";
+    $("kind2").value = "human";
+    puz.at = i;
+    puz.live = entry;
+    puz.answered = false;
+    puz.guesses = [];
+    setVerdict(null);
+    await loadGame(entry.line.slice(0, entry.ply), "puzzle " + (i + 1), entry.ply);
+    puzzleFocus(true);
+    if (window.focusView) window.focusView("puzzles");
+    showPuzzle();
+    renderPuzzleList();
+  });
 }
 
 // kind is "right", "wrong" or "told"; anything else clears it.
@@ -2566,9 +2645,7 @@ function applyPreset(which, name) {
 function pushSettings(which) {
   const role = which === "A" ? "an" : roleOf(+which);
   if (!roles[role] || fullRunning) return;
-  applySettings(role, true)
-    .then(() => { if (role === "an" && $("analyse").checked) return engCmd("an", "analyze on"); })
-    .catch(e => say(e.message, true));
+  withBusy(() => applySettings(role, false));
 }
 
 for (const which of ["1", "2", "A"]) {
@@ -2585,7 +2662,7 @@ for (const which of ["1", "2", "A"]) {
   };
   for (const id of ["brain" + which, "wts" + which]) $(id).onchange = () => {
     const role = which === "A" ? "an" : roleOf(+which);
-    if (roles[role] && !fullRunning) pushBrain(role).catch(e => say(e.message, true));
+    if (roles[role] && !fullRunning) withBusy(() => pushBrain(role));
   };
 }
 
@@ -2601,7 +2678,7 @@ for (const slot of [1, 2]) $("kind" + slot).onchange = async () => {
 $("analyse").onchange = () => {
   // The full analysis is using that engine and puts it back the way this switch
   // asks for it when it is done, so the switch is left to be read then.
-  if (fullRunning) { say("The full analysis has the analysis engine; the switch takes effect when it finishes."); return; }
+  if (fullRunning) { analysisPending = true; setAnalysisStatus("waiting", "The switch takes effect when full analysis finishes."); return; }
   setAnalysis($("analyse").checked);
 };
 $("overlay").onchange = redraw;
@@ -2641,7 +2718,7 @@ $("btn-new").onclick = async () => {
     await broadcast("newgame");
     await refresh();
     say("New game.");
-    if (roles.an && $("analyse").checked) await engCmd("an", "analyze on");
+  
   });
   scheduleAi();
 };
@@ -2699,9 +2776,80 @@ window.addEventListener("beforeunload", () => {
   if (!WASM()) navigator.sendBeacon(SUP + "/killall", "");
 });
 
+// The network picker. Only the wasm build has more than one file to choose
+// between -- the native local server is pointed at a weights directory instead
+// -- so the row stays hidden unless there is something to pick.
+async function wireNetPicker() {
+  const web = WASM();
+  const row = $("netpick"), sel = $("netsel"), why = $("netwhy");
+  if (!web || !web.netList || !row) return;
+  const all = web.netList();
+  if (!all.length) return;
+  // Which of the hardcoded paths are actually deployed. This is a HEAD per file,
+  // not a directory listing -- the host only has to serve or 404, which it can
+  // do. It matters because a half-deployed site would otherwise offer a network
+  // that 404s. If EVERY probe fails the host probably dislikes HEAD, so trust
+  // the table rather than hide everything.
+  const present = [];
+  for (const entry of all) {
+    try {
+      const answer = await fetch(entry.path, { method: "HEAD" });
+      if (answer.ok) present.push(entry);
+    } catch (error) { /* offline, or the host refused HEAD */ }
+  }
+  const list = present.length ? present : all;
+  if (present.length && present.length < all.length) {
+    say("only " + present.map(e => e.name.toLowerCase()).join(" and ")
+        + " network(s) are deployed on this host");
+  }
+  sel.innerHTML = "";
+  for (const entry of list) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = entry.name + " — " + entry.blurb;
+    sel.appendChild(option);
+  }
+  const current = web.netChoice();
+  const auto = await web.netAuto();       // "" when the visitor has already picked
+  sel.value = current || (auto === "cpu" ? "small" : "full");
+  // Say WHY, so a phone that got the small net does not look broken.
+  why.textContent = auto === "cpu" ? "auto: no GPU found"
+                  : auto === "gpu" ? "auto: GPU found"
+                  : "your choice";
+  row.hidden = false;
+  sel.onchange = async () => {
+    if (!web.setNetChoice(sel.value)) return;
+    why.textContent = "your choice";
+    say("switching to the " + sel.value + " network…");
+    try {
+      await web.loadNetwork(netProgress);
+      say(netBackendNote() || "network ready");
+    } catch (error) {
+      say("could not load that network: " + error.message);
+    }
+    renderPanel();
+  };
+}
+
 async function boot() {
   // A reload leaves the engines of the previous page behind, so clear them out
   try { if (!WASM()) await post(SUP, "/killall"); } catch (e) { /* nothing was running */ }
+  try { await wireNetPicker(); } catch (e) { /* the picker is not load-bearing */ }
+  // ASK ABOUT THE MODEL SERVER BEFORE ANY ENGINE IS MADE. pushBrain picks
+  // `brain remote MODEL` over `brain net` only when MODEL is already known, and
+  // ensureEngine runs a few lines below. Discovering the address afterwards --
+  // which is what this used to do -- left every engine created at boot running
+  // the network in this process on the CPU, with nothing to correct it later.
+  // That is about 1.3 SECONDS per simulation for a 16-layer trunk against
+  // microseconds on the card, so an ordinary AI reply becomes tens of minutes
+  // and the board looks frozen rather than slow.
+  if (!WASM()) {
+    try {
+      const config = await (await fetch(SUP + "/config")).json();
+      MODEL = config.model || "";
+      if (MODEL) say("network play goes to the model server on " + MODEL);
+    } catch (e) { MODEL = ""; }      // an older server has no /config
+  }
   redraw();
   await withBusy(async () => {
     // The supervisor keeps the game across a reload, so read it back rather
@@ -2710,7 +2858,7 @@ async function boot() {
     await reconcile(fresh);
     await refresh();
     for (const slot of [1, 2]) if (kind(slot) === "ai") await ensureEngine(roleOf(slot));
-    if ($("analyse").checked) { await ensureEngine("an"); await engCmd("an", "analyze on"); }
+    if ($("analyse").checked) await ensureEngine("an");
   });
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(poll, 300);
@@ -2727,19 +2875,13 @@ async function boot() {
     + "moves are meaningless.</b><br>" + why
     + ". Open <a href=\"verify.html\" style=\"color:inherit\">verify.html</a> for the "
     + "full comparison against the reference implementation.");
-  if (!WASM()) {
-    try {
-      const config = await (await fetch(SUP + "/config")).json();
-      MODEL = config.model || "";
-      if (MODEL) say("network play goes to the model server on " + MODEL);
-    } catch (e) { MODEL = ""; }      // an older server has no /config
-  }
   if (!WASM() && window.DAEDALUS_ERROR) {
     banner("bad", "<b>The engine did not start, so this page cannot play at all.</b><br>"
       + window.DAEDALUS_ERROR);
   } else {
-    await checkGpu();
+    // The worker reports the actual backend when the network loads.
   }
+  if (window.focusRender) window.focusRender();
   scheduleAi();
 }
 // app.js is fetching and instantiating the module while this file parses, so
@@ -2747,5 +2889,6 @@ async function boot() {
 // still resolves and the page falls back to the socket server.
 (window.DAEDALUS_BOOT || Promise.resolve()).then(boot);
 </script>
+<script src="focus-ui.js"></script>
 </body>
 </html>

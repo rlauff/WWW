@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>net-v3 GPU vs CPU</title>
+<pre id="out">running…</pre>
+<script src="../net-v3.js"></script>
+<script src="../net-v3-gpu.js"></script>
+<script>
+// Runs the same weights and the same planes through CpuNet and GpuNet and reports
+// the worst disagreement. The CPU path is verified against train/serve.py's
+// NumpyBackend to 2.7e-5, so it is the oracle here.
+//
+// Tolerance: the card works in f32 with a different summation order, and under
+// SwiftShader also a different FMA pattern, so exact equality is not the target.
+// 2e-3 relative is far tighter than the half precision a real card serves in and
+// loose enough not to fail on reassociation.
+const TOL = 2e-3;
+const log = [];
+const say = s => { log.push(s); document.getElementById("out").textContent = log.join("\n"); };
+
+function planesFor(batch) {
+  const p = new Float32Array(batch * 12 * 81);
+  let s = 12345;
+  for (let i = 0; i < p.length; i++) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    p[i] = (s / 0x7fffffff) * 2 - 1;
+  }
+  return p;
+}
+
+function blank(batch, actions) {
+  return { logits: new Float32Array(batch * actions), values: new Float32Array(batch),
+           margins: new Float32Array(batch), sigmas: new Float32Array(batch) };
+}
+
+function worst(a, b) {
+  let w = 0, at = -1;
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs(a[i] - b[i]) / Math.max(1, Math.abs(b[i]));
+    if (d > w) { w = d; at = i; }
+  }
+  return { w, at };
+}
+
+(async () => {
+  try {
+    const N = window.DAEDALUS_NET_V3;
+    if (!N) throw new Error("net-v3.js did not load");
+    if (!N.GpuNet) throw new Error("net-v3-gpu.js did not attach GpuNet");
+    if (!navigator.gpu) throw new Error("no navigator.gpu in this browser");
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error("requestAdapter returned null");
+    const info = adapter.info || {};
+    say(`adapter: ${info.vendor || "?"} / ${info.architecture || "?"} / ${info.description || "?"}`);
+
+    const bytes = await (await fetch("tiny.daed")).arrayBuffer();
+    const net = N.parseDaed(bytes);
+    say(`net: d_model=${net.d_model} layers=${net.layers} heads=${net.heads} `
+      + `hidden=${net.hidden} actions=${net.actions}`);
+
+    const batch = 2;
+    const planes = planesFor(batch);
+    const cpu = new N.CpuNet(net);
+    const outCpu = blank(batch, net.actions);
+    let t = performance.now();
+    cpu.forward(batch, planes, outCpu);
+    say(`cpu forward: ${(performance.now() - t).toFixed(0)} ms`);
+
+    const gpu = await N.GpuNet.create(net, 4);
+    const outGpu = blank(batch, net.actions);
+    t = performance.now();
+    await gpu.forward(batch, planes, outGpu);
+    say(`gpu forward: ${(performance.now() - t).toFixed(0)} ms  (backend ${gpu.backend})`);
+
+    let bad = 0;
+    for (const key of ["logits", "values", "margins", "sigmas"]) {
+      const { w, at } = worst(outGpu[key], outCpu[key]);
+      const ok = w <= TOL;
+      if (!ok) bad++;
+      say(`  ${ok ? "OK  " : "FAIL"} ${key.padEnd(8)} worst rel ${w.toExponential(2)}`
+        + (at >= 0 ? `  gpu ${outGpu[key][at].toFixed(6)} vs cpu ${outCpu[key][at].toFixed(6)}` : ""));
+    }
+
+    // The overlay heads go through a different path, so check them too.
+    const hCpu = cpu.heads(planes);
+    const hGpu = await gpu.heads(planes);
+    for (const key of ["traversal", "walls"]) {
+      const { w, at } = worst(hGpu[key], hCpu[key]);
+      const ok = w <= TOL;
+      if (!ok) bad++;
+      say(`  ${ok ? "OK  " : "FAIL"} heads.${key.padEnd(9)} worst rel ${w.toExponential(2)}`);
+    }
+    const dm = Math.abs(hGpu.margin - hCpu.margin) / Math.max(1, Math.abs(hCpu.margin));
+    if (dm > TOL) bad++;
+    say(`  ${dm <= TOL ? "OK  " : "FAIL"} heads.margin   rel ${dm.toExponential(2)} `
+      + `(gpu ${hGpu.margin.toFixed(4)} vs cpu ${hCpu.margin.toFixed(4)})`);
+
+    say(bad ? `RESULT FAIL (${bad} mismatched)` : "RESULT PASS");
+  } catch (error) {
+    say("RESULT ERROR " + (error && error.message ? error.message : String(error)));
+  }
+})();
+</script>
