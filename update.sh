@@ -1,34 +1,43 @@
 #!/bin/bash
 set -euo pipefail
 
+# --------------------------------------------------------------------------
+# Usage:
+#   ./update.sh              pull the site, then rebuild and publish every
+#                            project whose repository has changed
+#   ./update.sh --force      rebuild and publish all projects
+# --------------------------------------------------------------------------
+
 # Never hang on a credential prompt: a private/missing repo should fail loudly
 export GIT_TERMINAL_PROMPT=0
 
-# --------------------------------------------------------------------------
-# Usage:
-#   ./update.sh              full deploy (pull site, rebuild WASM, publish all)
-#   ./update.sh --quick      skip the WASM projects, publish dead_or_alive only
-#                            (aliases: -q, --only-dead-or-alive, --no-wasm)
-# --------------------------------------------------------------------------
-WASM=1
-for arg in "$@"; do
-  case "$arg" in
-    -q|--quick|--no-wasm|--only-dead-or-alive) WASM=0 ;;
-    -h|--help) sed -n '/^# Usage:/,/^# ---/p' "$0"; exit 0 ;;
-    *) echo "unknown option: $arg (try --help)" >&2; exit 1 ;;
-  esac
-done
-[ "$WASM" -eq 1 ] || echo "Quick mode: skipping the WASM projects."
+FORCE=0
 
-# 1. Update the main website
-echo "Pulling latest changes for the main website..."
-git pull origin main
+# The commit each project was last deployed from is noted in here. It lies
+# inside .git so that it is neither tracked nor in the way of a pull.
+STAMP_DIR=""
+LIVE_DIR=""
+BUILD_DIR=""
 
-# Define the live website directory as the current directory (WWW root)
-LIVE_DIR="$PWD"
+# Is the project missing on the site, or not at the latest commit?
+needs_update() {
+  local repo_url=$1 repo_name=$2 latest
+  latest=$(git ls-remote "$repo_url" HEAD | cut -f1)
+  [ -n "$latest" ] || { echo "no commit found at $repo_url" >&2; exit 1; }
+  if [ "$FORCE" -eq 0 ] && [ -d "$LIVE_DIR/$repo_name" ] &&
+     [ "$(cat "$STAMP_DIR/$repo_name" 2>/dev/null)" = "$latest" ]; then
+    echo "==> $repo_name is up to date (${latest:0:7})."
+    return 1
+  fi
+}
 
-if [ "$WASM" -eq 1 ]; then
-  echo "Checking dependencies..."
+# Note the commit that was published (from the clone, not from needs_update:
+# there may have been a push in between).
+fetch() { git clone --depth 1 "$1" "$BUILD_DIR/$2"; }
+commit_of() { git -C "$BUILD_DIR/$1" rev-parse HEAD; }
+note_deployed() { mkdir -p "$STAMP_DIR"; echo "$2" > "$STAMP_DIR/$1"; }
+
+check_wasm_tools() {
   command -v wasm-pack >/dev/null 2>&1 || {
     echo "wasm-pack not found. Install it with: cargo install wasm-pack" >&2
     exit 1
@@ -36,83 +45,59 @@ if [ "$WASM" -eq 1 ]; then
   rustup target list --installed 2>/dev/null | grep -q wasm32-unknown-unknown || {
     echo "Adding wasm32 target..."; rustup target add wasm32-unknown-unknown
   }
-fi
+}
 
-# 2. Delete the old deployments
-#    dead-or-alive is deliberately NOT deleted: reviewers move problems
-#    between its candidates/ and accepted/ folders on the live server, and a
-#    wipe would throw those decisions away. It is copied over in place below.
-if [ "$WASM" -eq 1 ]; then
-  echo "Removing old deployed tools..."
-  rm -rf "$LIVE_DIR/rhombic_strips" "$LIVE_DIR/subtext" "$LIVE_DIR/quiver_mutations"
-fi
+# Clone, build, and publish ONLY the necessary web files. The old version stays
+# online until the new one is complete, also if the build fails.
+deploy_wasm() {
+  local repo_url=$1 repo_name=$2 wasm_out_dir=$3
+  needs_update "$repo_url" "$repo_name" || return 0
 
-# 3. Create a secure, temporary build environment
-BUILD_DIR=$(mktemp -d)
-echo "Created temporary workspace at $BUILD_DIR"
-
-# Fail-safe cleanup: Ensure BUILD_DIR is deleted when script finishes or fails
-trap 'echo "Cleaning up temporary workspace..."; rm -rf -- "$BUILD_DIR"' EXIT
-
-cd "$BUILD_DIR"
-
-# 4. Function to clone, build, and extract ONLY necessary web files
-build_and_extract() {
-  local repo_url=$1
-  local repo_name=$2
-  local wasm_out_dir=$3
-
-  echo "==> Processing $repo_name..."
-
-  # Clone shallowly for max speed
-  git clone --depth 1 "$repo_url" "$repo_name"
-  cd "$repo_name"
-
-  # Build the WASM
-  echo "Building WASM for $repo_name..."
+  echo "==> Building $repo_name..."
+  check_wasm_tools
+  fetch "$repo_url" "$repo_name"
+  local commit
+  commit=$(commit_of "$repo_name")
+  cd "$BUILD_DIR/$repo_name"
   wasm-pack build --target web --out-dir "$wasm_out_dir" --release
 
-  TARGET_DIR="$LIVE_DIR/$repo_name"
-  echo "Extracting web files to $TARGET_DIR..."
-
-  # Find and copy ONLY .html, .js, .css, .wasm, and .stx files.
-  # We use -prune to completely ignore the .git and target directories to save time.
+  # Next to the live folder, so that the exchange below is a mere renaming.
+  local target="$LIVE_DIR/$repo_name" new="$LIVE_DIR/.$repo_name.new"
+  rm -rf "$new"
+  mkdir "$new"
+  # -prune ignores the .git and target directories to save time.
   find . -type d \( -name ".git" -o -name "target" \) -prune -o \
          -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" -o -name "*.wasm" -o -name "*.stx" \) -print0 |
   while IFS= read -r -d '' file; do
-    # Remove the leading './' from the found file path
-    clean_path="${file#./}"
-
-    # Create the necessary subdirectories in the live folder
-    mkdir -p "$TARGET_DIR/$(dirname "$clean_path")"
-
-    # Copy the file over
-    cp "$file" "$TARGET_DIR/$clean_path"
+    mkdir -p "$new/$(dirname "$file")"
+    cp "$file" "$new/$file"
   done
-
-  # Return to the temp workspace root
-  cd "$BUILD_DIR"
+  cd "$LIVE_DIR"
+  rm -rf "$target"
+  mv "$new" "$target"
+  note_deployed "$repo_name" "$commit"
 }
 
-# 4b. Static projects: nothing to compile, just publish the repo as-is.
-#     cp -r (not the filtered find above) so the .json problem data and
-#     manifests come along too. The repo's own layout is published verbatim
-#     -- no directories are created, moved or removed here. Existing files
-#     are overwritten, extra files on the server are left alone: that is
-#     what preserves the review decisions made on the live server.
+# Static project: nothing to compile. The repo's own layout is published
+# verbatim. Existing files are overwritten, extra files on the server are left
+# alone: reviewers' decisions move problems between the candidates/ and
+# accepted/ folders there, and a wipe would throw them away.
 deploy_static() {
-  local repo_url=$1
-  local repo_name=$2
+  local repo_url=$1 repo_name=$2
+  local target="$LIVE_DIR/$repo_name" commit=""
 
-  echo "==> Processing $repo_name (static, no build)..."
-  git clone --depth 1 "$repo_url" "$repo_name"
+  if needs_update "$repo_url" "$repo_name"; then
+    echo "==> Publishing $repo_name (static, no build)..."
+    fetch "$repo_url" "$repo_name"
+    commit=$(commit_of "$repo_name")
+    mkdir -p "$target"
+    # publish the working tree, minus git's own bookkeeping
+    rm -rf "$BUILD_DIR/$repo_name/.git"
+    cp -r "$BUILD_DIR/$repo_name/." "$target/"
+  fi
 
-  local target="$LIVE_DIR/$repo_name"
-  mkdir -p "$target"
-
-  # publish the working tree, minus git's own bookkeeping
-  rm -rf "$BUILD_DIR/$repo_name/.git"
-  cp -r "$BUILD_DIR/$repo_name/." "$target/"
+  # All of the following also when nothing is new in the repo: it takes care
+  # of what happened on the server.
 
   # Permissions for a restricted server: every problem is fetched by name out
   # of a manifest, never by listing a directory, so each directory needs the
@@ -135,17 +120,15 @@ deploy_static() {
   [ -e "$log" ] || : > "$log"
   chmod "${LOG_MODE:-666}" "$log"
 
-  # Carry out the decisions recorded since the last deploy, then reindex from
-  # what is actually on disk. This is what makes the manifests right after a
-  # deploy: they are rebuilt from the directories rather than taken from the
-  # commit, so a stale committed manifest cannot roll back a decision, and
-  # candidates newly committed to the repo are picked up automatically.
-  if [ -f "$target/rebuild_manifests.py" ]; then
-    python3 "$target/rebuild_manifests.py" --root "$target" ||
-      echo "  WARNING: rebuild_manifests.py reported problems (above)." >&2
+  # Carry out the decisions recorded since the last run and bring the manifests
+  # in line with where the files actually are. So a stale committed manifest
+  # cannot roll back a decision.
+  if [ -f "$target/web/update.py" ]; then
+    python3 "$target/web/update.py" --root "$target" ||
+      echo "  WARNING: web/update.py reported problems (above)." >&2
   else
-    echo "  WARNING: $target/rebuild_manifests.py is missing -- the manifests" \
-         "are whatever the commit contained, which may be stale." >&2
+    echo "  WARNING: $target/web/update.py is missing -- review decisions" \
+         "are not applied and the manifests may be stale." >&2
   fi
 
   if [ ! -f "$target/web/manifest.json" ] && \
@@ -153,17 +136,34 @@ deploy_static() {
     echo "  WARNING: no manifest published for $repo_name --" \
          "the page will load but show no problems." >&2
   fi
-  cd "$BUILD_DIR"
+  [ -z "$commit" ] || note_deployed "$repo_name" "$commit"
 }
 
-# 5. Execute the Builds
-if [ "$WASM" -eq 1 ]; then
-  build_and_extract "https://github.com/rlauff/rhombic_strips.git" "rhombic_strips" "www/pkg"
-  build_and_extract "https://github.com/rlauff/subtext.git" "subtext" "pkg"
-  build_and_extract "https://github.com/rlauff/quiver_mutations.git" "quiver_mutations" "pkg"
-fi
+main() {
+  for arg in "$@"; do
+    case "$arg" in
+      -f|--force) FORCE=1 ;;
+      -h|--help) sed -n '/^# Usage:/,/^# ---/p' "$0"; exit 0 ;;
+      *) echo "unknown option: $arg (try --help)" >&2; exit 1 ;;
+    esac
+  done
 
-deploy_static "https://github.com/rlauff/dead-or-alive.git" "dead-or-alive"
+  echo "Pulling latest changes for the main website..."
+  git pull origin main
 
-echo "Deploy complete! The temporary workspace will now be destroyed."
+  # The live website is the current directory (WWW root)
+  LIVE_DIR="$PWD"
+  STAMP_DIR="$(git rev-parse --absolute-git-dir)/deployed"
+  BUILD_DIR=$(mktemp -d)
+  trap 'rm -rf -- "$BUILD_DIR" "$LIVE_DIR"/.*.new' EXIT
 
+  deploy_wasm "https://github.com/rlauff/rhombic_strips.git" "rhombic_strips" "www/pkg"
+  deploy_wasm "https://github.com/rlauff/subtext.git" "subtext" "pkg"
+  deploy_wasm "https://github.com/rlauff/quiver_mutations.git" "quiver_mutations" "pkg"
+  deploy_static "https://github.com/rlauff/dead-or-alive.git" "dead-or-alive"
+
+  echo "Deploy complete!"
+}
+
+# Bash has read the whole file before main starts, so the pull may replace it.
+main "$@"; exit
