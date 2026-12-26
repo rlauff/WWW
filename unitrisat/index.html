@@ -74,6 +74,7 @@
       <div class="field">
         <label class="lab" for="solver">SAT solver</label>
         <select id="solver">
+          <option value="auto">automatic</option>
           <option value="picosat">PicoSAT</option>
           <option value="cadical">CaDiCaL</option>
         </select>
@@ -101,7 +102,7 @@
       </div>
       <div class="field">
         <label class="lab" for="extra">Further flags <span class="unit">as on the command line</span></label>
-        <input type="text" id="extra" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="--break-symmetries --flag-sat">
+        <input type="text" id="extra" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="--mode=compact --flag-sat">
       </div>
       <p class="hint"><button type="button" class="inline-link" id="btn-help">Show all flags</button> (runs <code>unitrisat --help</code>)</p>
       <p class="warn" id="extra-warn" hidden></p>

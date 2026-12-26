@@ -216,7 +216,7 @@
       var mx = $('maxsol').value.trim();
       if (mx !== '' && Number(mx) > 0) args.push('--max-solutions', String(Math.floor(Number(mx))));
     }
-    if ($('solver').value !== 'picosat') args.push('--solver', $('solver').value);
+    if ($('solver').value !== 'auto') args.push('--solver', $('solver').value);
     if ($('simplices').value !== 'unimodular') args.push('--simplices', $('simplices').value);
     var to = $('timeout').value.trim();
     if (to !== '' && Number(to) > 0) args.push('--timeout', String(Number(to)));
@@ -231,7 +231,6 @@
       }
       if (name === '--parallel') notes.push('--parallel has no effect here: the browser version has one thread.');
       if (name === '--checkpoint') notes.push('--checkpoint has no effect here: files do not outlive the run.');
-      if (name === '--backend' || name === '--intersection-backend') notes.push('There is no GPU backend in the browser; the CPU is used.');
       if ((name === '--solver' && (a.split('=')[1] || extra[i + 1]) === 'kissat')) notes.push('Kissat is not part of the browser version.');
       if (name === '--output-format') notes.push('With --output-format=tsv the report moves to stderr; the table still works.');
       args.push(a);
