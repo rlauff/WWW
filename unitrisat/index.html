@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UniTriSat — unimodular triangulations of lattice polytopes</title>
+<meta name="description" content="Find unimodular, regular, flag and quadratic triangulations of lattice polytopes in the browser, with a 3D viewer.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wordmark">
+    <svg class="glyph" viewBox="0 0 30 26" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M3 22 L15 3 L27 22 Z"/>
+        <path d="M9 12.5 L21 12.5 L15 22 Z"/>
+      </g>
+    </svg>
+    <h1>UniTriSat</h1>
+    <span class="sub">unimodular triangulations of lattice polytopes</span>
+  </div>
+  <nav class="topnav" aria-label="About this page">
+    <span id="engine" class="engine" role="status">loading program…</span>
+    <button type="button" class="linkish" id="btn-terms">Terms</button>
+    <button type="button" class="linkish" id="btn-about">About</button>
+    <a class="linkish" href="https://github.com/rlauff/UniTriSat-rust" target="_blank" rel="noopener">GitHub</a>
+  </nav>
+</header>
+
+<main class="frame" id="frame">
+
+<!-- ================================================================ input -->
+<section class="col col-input" aria-label="Input and options">
+
+  <div class="sec sec-input">
+    <div class="sec-head">
+      <h2>Polytopes</h2>
+      <span id="summary" class="summary" role="status"></span>
+    </div>
+    <div class="row">
+      <label class="sr" for="examples">Load an example</label>
+      <select id="examples" class="grow"></select>
+      <button type="button" id="btn-open" title="Load a polytope file from this computer (or drop one on the text field)">Open file…</button>
+      <input type="file" id="file" hidden>
+    </div>
+    <div class="input-wrap" id="drop">
+      <label class="sr" for="input">Points of the polytopes</label>
+      <textarea id="input" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"
+        placeholder="One point per line, integer coordinates:&#10;&#10;0 0&#10;2 0&#10;0 2&#10;&#10;A blank line starts the next polytope.&#10;Or one polytope per line: [[0,0],[2,0],[0,2]]&#10;Lines starting with # are comments."></textarea>
+      <div class="drop-veil" aria-hidden="true">Drop the file to load it</div>
+    </div>
+    <p id="input-msg" class="msg" role="status"></p>
+  </div>
+
+  <div class="sec sec-options">
+    <div class="sec-head"><h2>Search for</h2></div>
+    <div class="seg" role="radiogroup" aria-label="Kind of triangulation" id="goal">
+      <label><input type="radio" name="goal" value="unimodular" checked><span>Unimodular</span></label>
+      <label><input type="radio" name="goal" value="regular"><span>Regular</span></label>
+      <label><input type="radio" name="goal" value="flag"><span>Flag</span></label>
+      <label><input type="radio" name="goal" value="quadratic"><span>Quadratic</span></label>
+    </div>
+    <p class="hint" id="goal-hint"></p>
+
+    <div class="grid2">
+      <div class="field">
+        <span class="lab" id="lab-find">Find</span>
+        <div class="seg small" role="radiogroup" aria-labelledby="lab-find" id="find">
+          <label><input type="radio" name="find" value="first" checked><span>the first</span></label>
+          <label><input type="radio" name="find" value="all"><span>all</span></label>
+        </div>
+      </div>
+      <div class="field">
+        <label class="lab" for="solver">SAT solver</label>
+        <select id="solver">
+          <option value="picosat">PicoSAT</option>
+          <option value="cadical">CaDiCaL</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="lab" for="timeout" title="Seconds per polytope; empty: no limit">Time limit <span class="unit">(s)</span></label>
+        <input type="number" id="timeout" min="0" step="any" inputmode="decimal" placeholder="none" title="Seconds per polytope; empty: no limit">
+      </div>
+      <div class="field wide" id="field-max" hidden>
+        <label class="lab" for="maxsol">Stop each polytope after</label>
+        <input type="number" id="maxsol" min="0" step="1" inputmode="numeric" value="1000">
+        <span class="lab">triangulations</span>
+      </div>
+    </div>
+    <p class="warn" id="all-warn" hidden>The number of triangulations grows very fast: a 3&times;3 square already has 46&#8239;456. Keep a limit (0 = none).</p>
+
+    <details class="adv" id="adv">
+      <summary>Advanced</summary>
+      <div class="field">
+        <label class="lab" for="simplices">Simplices allowed</label>
+        <select id="simplices">
+          <option value="unimodular">unimodular only</option>
+          <option value="nondegenerate">any full-dimensional simplex</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="lab" for="extra">Further flags <span class="unit">as on the command line</span></label>
+        <input type="text" id="extra" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="--break-symmetries --flag-sat">
+      </div>
+      <p class="hint"><button type="button" class="inline-link" id="btn-help">Show all flags</button> (runs <code>unitrisat --help</code>)</p>
+      <p class="warn" id="extra-warn" hidden></p>
+    </details>
+  </div>
+
+  <div class="sec sec-run">
+    <div class="cmd" title="The same search with the native program">
+      <span class="prompt" aria-hidden="true">$</span>
+      <code id="cmd" aria-label="Command line for the native program"></code>
+      <button type="button" class="icon" id="btn-copy-cmd" aria-label="Copy the command line" title="Copy the command line"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M10.5 2.5H4A1.5 1.5 0 0 0 2.5 4v6.5"/></svg></button>
+    </div>
+    <div class="row runrow">
+      <button type="button" id="run" class="primary">Run <kbd>Ctrl&nbsp;&#9166;</kbd></button>
+      <button type="button" id="cancel" disabled>Cancel</button>
+    </div>
+    <span id="runstate" class="runstate" role="status" aria-live="polite"></span>
+    <div class="bar" id="bar" hidden><i></i></div>
+  </div>
+</section>
+
+<!-- ============================================================== results -->
+<section class="col col-run" aria-label="Results and program output">
+
+  <div class="pane pane-table">
+    <div class="pane-head">
+      <h2>Results</h2>
+      <span id="stale" class="tagnote" hidden title="The input or the options were changed after this run">from an earlier input</span>
+      <div class="chips" id="chips" role="group" aria-label="Show only"></div>
+    </div>
+    <div class="thead">
+      <span class="c-idx">#</span><span class="c-dim">dim</span><span class="c-pts">points</span><span class="c-sim">simplices</span><span class="c-status">result</span><span class="c-n" title="Number of triangulations of the requested kind that were found">found</span><span class="c-time" title="Time for this polytope as seen by the page. The program reports in batches; ~ marks a batch shared evenly among its polytopes">time</span>
+    </div>
+    <div class="tbody" id="tbody" tabindex="0" role="listbox" aria-label="Polytopes. Arrow keys select a polytope.">
+      <div class="tspacer" id="tspacer"></div>
+      <div class="trows" id="trows"></div>
+      <p class="empty" id="table-empty">Enter points on the left, or load an example.</p>
+    </div>
+  </div>
+
+  <div class="pane pane-term">
+    <div class="pane-head">
+      <h2>Output</h2>
+      <span class="legend" aria-hidden="true"><i class="k-out"></i>stdout <i class="k-err"></i>stderr</span>
+      <span class="grow"></span>
+      <button type="button" class="mini" id="btn-copy-term">Copy</button>
+      <button type="button" class="mini" id="btn-save-term" title="Download the whole output as a text file">Save</button>
+      <button type="button" class="mini" id="btn-clear-term">Clear</button>
+    </div>
+    <div class="term" id="term" tabindex="0" role="log" aria-label="Output of the program"></div>
+  </div>
+</section>
+
+<!-- =============================================================== viewer -->
+<section class="col col-view" aria-label="Triangulation of the selected polytope">
+
+  <div class="pane-head view-head">
+    <h2 id="view-title">Triangulation</h2>
+    <span id="view-facts" class="facts"></span>
+    <span class="grow"></span>
+    <div class="stepper" id="tri-stepper" hidden>
+      <button type="button" class="icon" id="tri-prev" aria-label="Previous triangulation" title="Previous triangulation">&#8249;</button>
+      <label class="sr" for="tri-num">Triangulation number</label>
+      <input type="number" id="tri-num" min="1" value="1">
+      <span id="tri-of" class="of"></span>
+      <button type="button" class="icon" id="tri-next" aria-label="Next triangulation" title="Next triangulation">&#8250;</button>
+    </div>
+  </div>
+
+  <div class="banner" id="banner" hidden role="alert"></div>
+
+  <div class="stage" id="stage">
+    <div class="plot" id="plot"></div>
+    <div class="stage-msg" id="stage-msg"></div>
+    <div class="plot-toggles" role="group" aria-label="Show in the picture">
+      <label class="tog needs-tri"><input type="checkbox" id="o-edges" checked><span>Edges</span></label>
+      <label class="tog"><input type="checkbox" id="o-points" checked><span>Points</span></label>
+      <label class="tog needs-tri"><input type="checkbox" id="o-colors" checked><span>Colours</span></label>
+      <label class="tog" title="White background, for a picture in a paper"><input type="checkbox" id="o-light"><span>White</span></label>
+    </div>
+    <div class="plot-corner" id="plot-corner">
+      <button type="button" class="mini" id="btn-reset" title="Reset the view (key 0, or double click)">Reset view</button>
+      <button type="button" class="mini" id="btn-png" title="Save the picture as a PNG file">Save PNG</button>
+    </div>
+    <p class="plot-note" id="plot-note"></p>
+  </div>
+
+  <div class="tools" id="tools">
+    <div class="toolrow">
+      <label class="slider"><span>Explode</span><input type="range" id="o-explode" min="0" max="0.7" step="0.01" value="0.12"></label>
+      <label class="slider"><span>Opacity</span><input type="range" id="o-opacity" min="0.05" max="1" step="0.01" value="1"></label>
+      <label class="sel"><span>Labels</span>
+        <select id="o-labels"><option value="none">none</option><option value="index">indices</option><option value="coords">coordinates</option></select>
+      </label>
+    </div>
+    <div class="toolrow" id="simrow">
+      <span class="lab">Simplex</span>
+      <div class="stepper">
+        <button type="button" class="icon" id="sim-prev" aria-label="Previous simplex" title="Previous simplex">&#8249;</button>
+        <span id="sim-of" class="of wide">none selected</span>
+        <button type="button" class="icon" id="sim-next" aria-label="Next simplex" title="Next simplex">&#8250;</button>
+      </div>
+      <code id="sim-verts" class="simverts"></code>
+      <span class="btns">
+        <button type="button" class="mini" id="sim-hide" disabled>Hide</button>
+        <button type="button" class="mini" id="sim-iso" disabled aria-pressed="false">Isolate</button>
+        <button type="button" class="mini" id="sim-all" disabled>Show all</button>
+      </span>
+    </div>
+  </div>
+
+  <div class="textpane" id="textpane">
+    <div class="pane-head">
+      <label class="sr" for="fmt">Format</label>
+      <select id="fmt">
+        <option value="indices">Simplices as point indices</option>
+        <option value="coords">Simplices as coordinates</option>
+        <option value="json">JSON</option>
+        <option value="julia">Julia</option>
+        <option value="python">Python</option>
+        <option value="sage">SageMath</option>
+        <option value="polymake">polymake</option>
+        <option value="m2">Macaulay2</option>
+      </select>
+      <span class="grow"></span>
+      <button type="button" class="mini" id="btn-copy-tri">Copy</button>
+      <button type="button" class="mini" id="btn-dl-tri" title="Download what is shown">Download</button>
+      <details class="menu" id="dl-menu">
+        <summary class="mini" aria-label="More downloads">All&nbsp;&#9662;</summary>
+        <div class="menu-pop">
+          <button type="button" id="btn-dl-poly">All triangulations of this polytope <span>.json</span></button>
+          <button type="button" id="btn-dl-all">All polytopes of this run <span>.jsonl, as written by <code>--out</code></span></button>
+          <button type="button" id="btn-dl-table">Results table <span>.tsv</span></button>
+        </div>
+      </details>
+    </div>
+    <label class="sr" for="tri-text">Triangulation as text</label>
+    <textarea id="tri-text" readonly spellcheck="false" wrap="off"></textarea>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <span>Everything runs in your browser; your points are not sent anywhere.</span>
+  <span>For large inputs use the <a href="https://github.com/rlauff/UniTriSat-rust" target="_blank" rel="noopener">native program</a>: many threads, no 4&nbsp;GB limit.</span>
+  <span class="grow"></span>
+  <span>Free software, GPL&nbsp;3 &middot; <a href="LICENSES.txt" target="_blank" rel="noopener">licences</a></span>
+</footer>
+
+<!-- ============================================================== dialogs -->
+<dialog id="dlg-terms" aria-labelledby="terms-h">
+  <form method="dialog" class="dlg-head"><h2 id="terms-h">Terms</h2><button class="icon" aria-label="Close">&times;</button></form>
+  <dl class="terms">
+    <dt id="t-lattice">Lattice polytope</dt>
+    <dd>The convex hull of finitely many points with integer coordinates. You enter the vertices (further points do no harm); the program works with <em>all</em> integer points of the polytope, and the point indices in the results refer to that list.</dd>
+    <dt id="t-triangulation">Triangulation</dt>
+    <dd>A subdivision of the polytope into simplices (triangles in the plane, tetrahedra in space) that meet face to face and use only lattice points of the polytope as vertices.</dd>
+    <dt id="t-unimodular">Unimodular</dt>
+    <dd>Every simplex has the smallest possible volume, 1/<i>d</i>! in dimension <i>d</i>: its vertices form a basis of the lattice. Such a triangulation uses every lattice point. Not every polytope has one; the Reeve tetrahedron in the examples has none.</dd>
+    <dt id="t-regular">Regular</dt>
+    <dd>The triangulation is the projection of the lower faces of a lifted polytope: there is a height for every point such that the simplices are exactly the domains of linearity of the convex piecewise linear function with these heights. Also called coherent. Tested exactly with a linear program.</dd>
+    <dt id="t-flag">Flag</dt>
+    <dd>Every set of points that are pairwise joined by an edge spans a simplex of the triangulation. In other words, every minimal non-face consists of two points.</dd>
+    <dt id="t-quadratic">Quadratic</dt>
+    <dd>Regular, unimodular and flag. A quadratic triangulation gives a squarefree quadratic Gr&ouml;bner basis of the toric ideal of the polytope, hence a Koszul coordinate ring.</dd>
+    <dt id="t-fvector">f-vector</dt>
+    <dd>(<i>f</i><sub>0</sub>, <i>f</i><sub>1</sub>, &hellip;): the numbers of vertices, edges, triangles, &hellip; of the triangulation. The last entry is the number of simplices; for a unimodular triangulation this is the normalised volume of the polytope.</dd>
+    <dt id="t-status">Results</dt>
+    <dd><b>found</b>: a triangulation of the requested kind. <b>none exists</b>: the search was complete, so this is a proof. <b>stopped</b>: the time limit ended the search before an answer. A count marked &ge; is a lower bound: a limit ended the enumeration. <b>failed</b>: see the program output.</dd>
+  </dl>
+</dialog>
+
+<dialog id="dlg-about" aria-labelledby="about-h">
+  <form method="dialog" class="dlg-head"><h2 id="about-h">About</h2><button class="icon" aria-label="Close">&times;</button></form>
+  <div class="about">
+    <p>UniTriSat decides whether a lattice polytope has a unimodular triangulation, optionally a regular, flag or quadratic one, by translating the question into a SAT problem. This page runs the same program as the command-line tool, compiled to WebAssembly: <span id="about-version">version unknown</span>.</p>
+    <p><b>Local.</b> The search runs on your device, in a background thread of this page. No points, results or usage data leave the browser, and the page loads nothing from other sites.</p>
+    <p><b>Limits.</b> One thread and at most 4&nbsp;GB of memory. Searches that take seconds here are fine; for hundreds of large polytopes, or dimension 6 and up with many points, install the <a href="https://github.com/rlauff/UniTriSat-rust" target="_blank" rel="noopener">native program</a>. The command line shown under the options starts the same search there.</p>
+    <p><b>Keyboard.</b> <kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs. In the results table the arrow keys select a polytope. In the picture: arrow keys rotate, <kbd>+</kbd> <kbd>&minus;</kbd> zoom, <kbd>0</kbd> resets; <kbd>[</kbd> and <kbd>]</kbd> step through the simplices.</p>
+    <p><b>Licences.</b> UniTriSat is free software under the GNU General Public License, version 3, without any warranty. It contains the SAT solvers PicoSAT and CaDiCaL (MIT licence), cddlib (GPL) and GMP (LGPL); the details are in <a href="LICENSES.txt" target="_blank" rel="noopener">LICENSES.txt</a>. The fonts IBM Plex and STIX Two are used under the SIL Open Font License (<a href="fonts/LICENSE-IBM-Plex.txt" target="_blank" rel="noopener">Plex</a>, <a href="fonts/LICENSE-STIX-Two.txt" target="_blank" rel="noopener">STIX</a>).</p>
+    <p class="by">Robert Lauff, Technische Universit&auml;t Berlin &middot; <a href="../index.html">home page</a></p>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="plot.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

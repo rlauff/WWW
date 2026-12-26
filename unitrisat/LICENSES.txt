@@ -1,0 +1,87 @@
+unitrisat in the browser: licences
+==================================
+
+unitrisat.wasm, unitrisat.js and worker.js are the program UniTriSat,
+Copyright (C) Kyle Huang and Robert Lauff, free software under the GNU General Public License,
+version 3 only (GPL-3.0-only), without any warranty.
+
+  Licence text:  https://www.gnu.org/licenses/gpl-3.0.html
+  Source code:   https://github.com/rlauff/UniTriSat-rust
+                 (all bundled libraries, and web/build-web.sh, which builds
+                 these files)
+
+The program contains:
+
+  GMP 6.3.0      LGPL-3.0-or-later or GPL-2.0-or-later,
+                 Copyright Free Software Foundation, https://gmplib.org
+                 (source: the crate gmp-mpfr-sys 1.7.1 on https://crates.io)
+  cddlib 0.94n   GPL-2.0-or-later, Copyright Komei Fukuda,
+                 https://github.com/cddlib/cddlib (modified, see the source)
+  CaDiCaL 2.2.1  MIT, text below (modified, see the source)
+  PicoSAT 965    MIT, text below
+  rug, gmp-mpfr-sys                LGPL-3.0-or-later, Trevor Spiteri
+  Rust standard library            MIT or Apache-2.0, The Rust Project
+  Emscripten runtime, musl libc    MIT, https://emscripten.org
+  libc++, compiler-rt              Apache-2.0 with LLVM exception
+  Rust crates under MIT, most of them alternatively under Apache-2.0 (exact
+  versions in Cargo.lock, texts on https://crates.io): anstream, anstyle, az,
+  bitflags, block-buffer, cfg-if, clap, colorchoice, crossbeam, crypto-common,
+  digest, either, errno, fastrand, generic-array, getrandom,
+  is_terminal_polyfill, itoa, libc, libm, memchr, once_cell, rayon, rustix,
+  same-file, send_wrapper, serde, serde_json, sha2, strsim, tempfile,
+  terminal_size, thiserror, typenum, utf8parse, zmij
+
+------------------------------------------------------------------------
+CaDiCaL
+
+MIT License
+
+Copyright (c) 2016-2021 Armin Biere, Johannes Kepler University Linz, Austria
+Copyright (c) 2020-2021 Mathias Fleury, Johannes Kepler University Linz, Austria
+Copyright (c) 2020-2021 Nils Froleyks, Johannes Kepler University Linz, Austria
+Copyright (c) 2022-2025 Katalin Fazekas, Vienna University of Technology, Austria
+Copyright (c) 2021-2025 Armin Biere, University of Freiburg, Germany
+Copyright (c) 2021-2025 Mathias Fleury, University of Freiburg, Germany
+Copyright (c) 2023-2025 Florian Pollitt, University of Freiburg, Germany
+Copyright (c) 2024-2024 Tobias Faller, University of Freiburg, Germany
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------
+PicoSAT
+
+Copyright (c) 2006 - 2015, Armin Biere, Johannes Kepler University.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
